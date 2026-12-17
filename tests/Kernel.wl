@@ -386,13 +386,33 @@ VerificationTest[
 	Module[{dir = kernelTestPath["clone-bare"], repo, opened, result},
 		repo = kernelTestClone["clone-bare", "Bare" -> True];
 		opened = GitOpen[dir];
-		result = {repo["BareQ"], opened === repo, DirectoryQ[opened["GitDirectory"]],
+		result = {repo["BareQ"], opened["BareQ"], opened === repo, DirectoryQ[opened["GitDirectory"]],
 			Count[Keys[GitRepos[]], AbsoluteFileName[dir]]};
 		GitClose[repo];
 		result
 	],
-	{True, True, True, 1},
+	{True, True, True, True, 1},
 	TestID -> "wolfram-language-open-bare-clone"
+]
+
+
+(* ::Text:: *)
+(*A failed clone into an existing directory doesn't leave the repo GitClone made there first open.*)
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["clone-failed"], source = kernelTestPath["clone-failed-nonexistent.git"], result},
+		CreateDirectory[dir];
+		result = {
+			GitClone["file://" <> If[$OperatingSystem === "Windows", "/", ""] <> StringReplace[source, "\\" -> "/"], dir],
+			DirectoryQ[dir], DirectoryQ[FileNameJoin[{dir, ".git"}]],
+			MemberQ[Keys[GitRepos[]], AbsoluteFileName[dir]], GitOpen[dir]};
+		DeleteDirectory[dir, DeleteContents -> True];
+		result
+	],
+	{$Failed, True, False, False, $Failed},
+	{GitClone::fetchfailed},
+	TestID -> "wolfram-language-failed-clone-into-directory"
 ]
 
 
