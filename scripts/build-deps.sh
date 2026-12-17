@@ -8,7 +8,8 @@
 # up the MSVC environment (vcvars64.bat), with Strawberry Perl installed.
 #
 # The libraries are installed to build/deps/<SystemID>. The sources are downloaded to build/downloads, and their
-# SHA-256 hashes are checked.
+# SHA-256 hashes are checked. On macOS, they're built with the headers of the SDK and of each other only, not those of
+# Homebrew, and scripts/check-headers.sh checks that they were (this needs CMake 3.23 or later).
 
 set -euo pipefail
 
@@ -20,7 +21,8 @@ LIBSSH2_SHA256=d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7
 LIBGIT2_VERSION=1.9.8
 LIBGIT2_SHA256=392a850a06ae1810364c0bbdf0c7c25c969a0b9191455a44c256b8c65d4fa4ff
 
-# The oldest macOS versions the libraries support.
+# The oldest macOS versions the libraries support. (10.13 is the oldest deployment target that current Xcode supports;
+# see HowToBuild.md.)
 MACOS_X86_64_DEPLOYMENT_TARGET=10.13
 MACOS_ARM64_DEPLOYMENT_TARGET=11.0
 
@@ -89,6 +91,28 @@ Windows-x86-64)
   ;;
 esac
 
+if [[ "${systemID}" == MacOSX-* ]]; then
+  # Build with only the macOS SDK and what is built here, not with Homebrew's headers or libraries (in /usr/local on
+  # Intel Macs: on GitHub's Intel runners, libgit2 was compiled with Homebrew's libssh2.h). So ignore the search paths
+  # and flags of the environment, have pkg-config and CMake look only here, and put the headers built here first: as
+  # -I, they come before the -I/usr/local/include that Apple clang adds after the others, and before the -isystem
+  # directories CMake adds. (CMAKE_C_FLAGS adds to the -arch and -mmacosx-version-min flags of CMAKE_OSX_ARCHITECTURES
+  # and CMAKE_OSX_DEPLOYMENT_TARGET.) checkHeaders then checks which headers the compiler used, in the dependency files
+  # that CMake's Makefile generator keeps.
+  unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS \
+    PKG_CONFIG_PATH
+  export PKG_CONFIG_LIBDIR="${prefix}/lib/pkgconfig"
+  # The shell gets CMAKE_C_FLAGS as they are, so the directory is quoted: its path may contain spaces. (Not single
+  # quotes, but OpenSSL can't be built in such a path anyway.)
+  cmakeArgs+=(-G "Unix Makefiles" -DCMAKE_IGNORE_PREFIX_PATH="/usr/local;/opt/homebrew"
+    -DCMAKE_C_FLAGS="-I'${prefix}/include'")
+fi
+
+# checkHeaders <build directory>...: on macOS, checks that nothing was compiled with Homebrew's headers.
+checkHeaders() {
+  if [[ "${systemID}" == MacOSX-* ]]; then "${repoRoot}/scripts/check-headers.sh" "$@"; fi
+}
+
 sha256() {
   if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d ' ' -f 1; else shasum -a 256 "$1" | cut -d ' ' -f 1; fi
 }
@@ -99,9 +123,10 @@ fetch() {
   mkdir -p "${downloads}"
   if [[ ! -f "${file}" ]] || [[ "$(sha256 "${file}")" != "${expected}" ]]; then
     echo "Downloading ${url}..."
-    # (The curl of manylinux2014 is too old for --retry-connrefused.)
+    # (The curl of manylinux2014 is too old for --retry-connrefused. grep reads all of the help: with grep -q, curl
+    # could die with SIGPIPE, which pipefail would take for no match.)
     local retry=(--retry 5)
-    if curl --help all 2>/dev/null | grep -q -- --retry-connrefused; then retry+=(--retry-connrefused); fi
+    if curl --help all 2>/dev/null | grep -- --retry-connrefused >/dev/null; then retry+=(--retry-connrefused); fi
     curl -fsSL "${retry[@]}" -o "${file}.part" "${url}"
     mv "${file}.part" "${file}"
   fi
@@ -164,6 +189,7 @@ cmake -S "${sources}/libssh2" -B "${sources}/libssh2/build" "${cmakeArgs[@]}" \
   -DBUILD_EXAMPLES=OFF \
   -DBUILD_TESTING=OFF
 cmake --build "${sources}/libssh2/build" --parallel "${jobs}"
+checkHeaders "${sources}/libssh2/build"
 cmake --install "${sources}/libssh2/build"
 
 echo "=== libgit2 ${LIBGIT2_VERSION} for ${systemID}"
@@ -213,6 +239,14 @@ fi
 PKG_CONFIG_PATH="${prefix}/lib/pkgconfig" cmake -S "${sources}/libgit2" -B "${sources}/libgit2/build" \
   "${cmakeArgs[@]}" "${libgit2Args[@]}"
 cmake --build "${sources}/libgit2/build" --parallel "${jobs}"
+checkHeaders "${sources}/libgit2/build"
+# In particular, libgit2's SSH transport must have been compiled with the libssh2 built here. (The dependency files
+# write a space in a path as "\ ".)
+if [[ "${systemID}" == MacOSX-* ]] && ! grep -rF --include='*.d' \
+  "$(printf '%s' "${prefix}/include/libssh2.h" | sed 's/ /\\ /g')" "${sources}/libgit2/build" >/dev/null; then
+  echo "libgit2 wasn't compiled with ${prefix}/include/libssh2.h." >&2
+  exit 1
+fi
 cmake --install "${sources}/libgit2/build"
 
 cat >"${prefix}/versions.txt" <<EOF

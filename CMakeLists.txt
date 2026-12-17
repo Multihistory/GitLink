@@ -14,7 +14,8 @@ cmake_minimum_required(VERSION 3.16)
 #   GITLINK_DEPS_DIR: where scripts/build-deps.sh installed the dependencies. Defaults to build/deps/<SystemID>.
 
 if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
-  # Must be set before project(). Keep in sync with scripts/build-deps.sh.
+  # Must be set before project(). Keep in sync with scripts/build-deps.sh. (10.13 is the oldest deployment target
+  # that current Xcode supports.)
   if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
     set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
   else()

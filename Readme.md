@@ -4,7 +4,7 @@
 
 [![View notebooks](https://wolfr.am/lA6mO5hv)](https://wolfr.am/Dz9P40ip)
 
-GitLink is a package for integrating [git](https://git-scm.com/) functionality into the [Wolfram Language](https://www.wolfram.com/language/). GitLink supports version 12.1 and later of the Wolfram Language, including [Mathematica](https://www.wolfram.com/mathematica/), [Wolfram](https://www.wolfram.com/wolfram/) and the [Wolfram Engine](https://www.wolfram.com/engine/), on macOS (Apple silicon and Intel), Linux (x86-64) and Windows (x86-64).
+GitLink is a package for integrating [git](https://git-scm.com/) functionality into the [Wolfram Language](https://www.wolfram.com/language/). GitLink supports version 12.1 and later of the Wolfram Language, including [Mathematica](https://www.wolfram.com/mathematica/), [Wolfram](https://www.wolfram.com/wolfram/) and the [Wolfram Engine](https://www.wolfram.com/engine/), on macOS (11 or later on Apple silicon, 10.13 or later on Intel), Linux (x86-64, with glibc 2.17 or later, as on any Linux that Wolfram supports) and Windows (x86-64).
 
 > [!NOTE]
 > This is a maintained fork of [WolframResearch/GitLink](https://github.com/WolframResearch/GitLink), which has had no release since 2018. It builds against current versions of libgit2, libssh2 and OpenSSL, linked statically, so it doesn't depend on the libraries of the Wolfram installation. It's built, tested and released by [CI](.github/workflows/ci.yml) for all the platforms above. It stays compatible with the original GitLink.

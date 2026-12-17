@@ -19,6 +19,9 @@ env:
   WOLFRAM_SDK_VERSION: "15.0"
   # Images are pinned by digest, so that a changed image can't silently change the build.
   MANYLINUX_IMAGE: quay.io/pypa/manylinux2014_x86_64:2026.12.11-1@sha256:87d00d62fe5a878c2ac82a1b6dd025b930ff665db6204298eff11f5d13cd0c35
+  # The image scripts/get-wolfram-sdk.sh takes the Linux headers from: that of WOLFRAM_SDK_VERSION, the same as the
+  # 15.0 test image below. Change it with WOLFRAM_SDK_VERSION (the script fails if their versions differ).
+  WOLFRAM_SDK_IMAGE: wolframresearch/wolframengine:15.0@sha256:3ac08d6aaa33e6dccdda38d14cf8a7e5c22cc84d037a1a7562900914a487ef65
 
 jobs:
   build:
@@ -58,7 +61,7 @@ jobs:
         with:
           path: build/deps/${{ matrix.system-id }}
           # The Linux libraries depend on the image they're built in.
-          key: deps-${{ matrix.system-id }}-${{ matrix.runner }}-${{ matrix.system-id == 'Linux-x86-64' && env.MANYLINUX_IMAGE || 'native' }}-${{ hashFiles('scripts/build-deps.sh') }}
+          key: deps-${{ matrix.system-id }}-${{ matrix.runner }}-${{ matrix.system-id == 'Linux-x86-64' && env.MANYLINUX_IMAGE || 'native' }}-${{ hashFiles('scripts/build-deps.sh', 'scripts/check-headers.sh') }}
 
       - name: Build dependencies
         if: steps.deps-cache.outputs.cache-hit != 'true'
@@ -86,7 +89,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: build/wolfram-sdk/${{ matrix.system-id }}
-          key: wolfram-sdk-${{ matrix.system-id }}-${{ env.WOLFRAM_SDK_VERSION }}-${{ hashFiles('scripts/get-wolfram-sdk.sh') }}
+          key: wolfram-sdk-${{ matrix.system-id }}-${{ env.WOLFRAM_SDK_VERSION }}-${{ matrix.system-id == 'Linux-x86-64' && env.WOLFRAM_SDK_IMAGE || 'download' }}-${{ hashFiles('scripts/get-wolfram-sdk.sh') }}
 
       - name: Get Wolfram SDK
         if: steps.sdk-cache.outputs.cache-hit != 'true'
@@ -111,9 +114,12 @@ jobs:
             ;;
           MacOSX-*)
             if [[ "${{ matrix.system-id }}" == MacOSX-ARM64 ]]; then arch=arm64; else arch=x86_64; fi
-            cmake -S . -B "build/${{ matrix.system-id }}" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="${arch}" \
-              -DWOLFRAM_INSTALLATION="${PWD}/${sdk}"
+            # As in scripts/build-deps.sh, keep Homebrew's headers and libraries out, and check that they were.
+            unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+            cmake -S . -B "build/${{ matrix.system-id }}" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES="${arch}" -DWOLFRAM_INSTALLATION="${PWD}/${sdk}"
             cmake --build "build/${{ matrix.system-id }}" --parallel
+            scripts/check-headers.sh "build/${{ matrix.system-id }}"
             ;;
           Windows-x86-64)
             cmake -S . -B "build/${{ matrix.system-id }}" -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release \
@@ -124,6 +130,16 @@ jobs:
 
       - name: Check library
         run: scripts/check-library.sh "${{ matrix.system-id }}"
+
+      # Makes sure check-library.sh still rejects deliberately bad libraries (it has the checks that can be tested so).
+      - name: Test check-library.sh
+        if: matrix.system-id == 'MacOSX-x86-64' || matrix.system-id == 'Linux-x86-64'
+        run: scripts/test-check-library.sh "${{ matrix.system-id }}"
+
+      # And that check-headers.sh finds Homebrew's headers, and only those, in the compiler's dependency files.
+      - name: Test check-headers.sh
+        if: matrix.system-id == 'MacOSX-x86-64'
+        run: scripts/test-check-headers.sh
 
       - uses: actions/upload-artifact@v7
         with:
@@ -182,6 +198,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # (The same image as WOLFRAM_SDK_IMAGE, which the matrix can't refer to.)
           - wolfram: "15.0"
             image: wolframresearch/wolframengine:15.0@sha256:3ac08d6aaa33e6dccdda38d14cf8a7e5c22cc84d037a1a7562900914a487ef65
           - wolfram: "12.3.0"
@@ -196,6 +213,10 @@ jobs:
             # GitHub masks the whole secret, but not each key in it.
             for key in ${WOLFRAM_ACTIVATION_KEYS}; do echo "::add-mask::${key}"; done
             echo "available=true" >> "${GITHUB_OUTPUT}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            # Otherwise the release job would publish a paclet that no kernel has tested.
+            echo "::error::The WOLFRAM_ACTIVATION_KEYS secret is not set, and releases need the kernel tests."
+            exit 1
           else
             echo "::warning::The WOLFRAM_ACTIVATION_KEYS secret is not set, so the kernel tests are skipped."
           fi

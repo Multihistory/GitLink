@@ -27,7 +27,7 @@ output="$(cd "${output}" && pwd)"
 for systemID in "${supportedSystemIDs[@]}"; do
   library=""
   if [[ -d "${repoRoot}/GitLink/LibraryResources/${systemID}" ]]; then
-    library="$(find "${repoRoot}/GitLink/LibraryResources/${systemID}" -name 'gitLink.*' | head -n 1)"
+    library="$(find "${repoRoot}/GitLink/LibraryResources/${systemID}" -name 'gitLink.*' -print -quit)"
   fi
   if [[ -n "${library}" ]]; then
     echo "${systemID}: ${library#"${repoRoot}/"}"

@@ -13,7 +13,8 @@ Linux-x86-64 and Windows-x86-64), tests it, packs the paclet, and publishes a re
   usual places, or pass `-DWOLFRAM_INSTALLATION=<installation>` (such as `/Applications/Wolfram.app/Contents`).
   To build without one, `scripts/get-wolfram-sdk.sh <SystemID> <directory>` extracts the needed files from the Wolfram
   Engine download, and then pass that directory as `WOLFRAM_INSTALLATION`.
-* CMake 3.16 or later, and a C++17 compiler: Xcode on macOS, GCC on Linux, or Visual Studio on Windows.
+* CMake 3.16 or later (3.23 or later to build the dependencies on macOS), and a C++17 compiler: Xcode on macOS, GCC
+  on Linux, or Visual Studio on Windows.
 * Perl and `curl` to build the dependencies (on Windows, Strawberry Perl, and Git Bash).
 
 #### Building
@@ -24,7 +25,9 @@ statically, at the versions pinned in the script):
     scripts/build-deps.sh
 
 This installs them in `build/deps/<SystemID>`. On a Mac, pass `MacOSX-x86-64` or `MacOSX-ARM64` to build for the other
-architecture. On Windows, run it from Git Bash in a Visual Studio x64 developer environment.
+architecture. The Mac libraries are built with the headers of the SDK and of each other only, never those of Homebrew,
+which needn't match (`scripts/check-headers.sh` checks this, and CI also runs it on GitLink's own build). On Windows,
+run it from Git Bash in a Visual Studio x64 developer environment.
 
 Then build the library:
 
@@ -38,6 +41,12 @@ dependencies.
 The Linux library in releases is built in the `quay.io/pypa/manylinux2014_x86_64` container, so that it works with
 glibc 2.17 and later (every system Wolfram 12.1-15 runs on). A library built on a newer distribution only works on
 systems at least as new.
+
+The Mac libraries are built for macOS 11 on Apple silicon (its first version) and macOS 10.13 on Intel. 10.13 is the
+oldest deployment target that current Xcode supports, not the oldest macOS Wolfram supports: Wolfram 12.1 and 12.2 also
+run on macOS 10.12, where GitLink is no longer supported or tested. `scripts/check-library.sh` checks these minimums,
+and that the Intel library doesn't import `___chkstk_darwin`, which code built for macOS 10.15 or later uses and older
+systems don't have.
 
 #### Running and testing
 

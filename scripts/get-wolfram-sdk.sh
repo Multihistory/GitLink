@@ -7,7 +7,9 @@
 # The destination gets the same layout as a Wolfram installation (SystemFiles/IncludeFiles/C and
 # SystemFiles/Links/MathLink/DeveloperKit/<SystemID>/CompilerAdditions), so pass it to CMake as WOLFRAM_INSTALLATION.
 #
-# Linux needs Docker (the files are taken from the wolframresearch/wolframengine image). macOS downloads the .dmg.
+# Linux needs Docker: the files are taken from the image WOLFRAM_SDK_IMAGE, by default
+# wolframresearch/wolframengine:<version>. (CI pins it by digest, as wolframresearch/wolframengine:<version>@sha256:...
+# The image must be tagged with the version, and have that version.) macOS downloads the .dmg.
 # Windows downloads and silently installs the Engine (in Git Bash, as administrator), then copies the files.
 
 set -euo pipefail
@@ -43,7 +45,12 @@ trap cleanup EXIT
 
 case "${systemID}" in
 Linux-x86-64)
-  image="wolframresearch/wolframengine:${version}"
+  image="${WOLFRAM_SDK_IMAGE:-wolframresearch/wolframengine:${version}}"
+  # An image given apart from the version must still be that version's, so that the two can't drift apart.
+  if [[ -n "${WOLFRAM_SDK_IMAGE:-}" && "${image}" != *":${version}" && "${image}" != *":${version}@sha256:"* ]]; then
+    echo "WOLFRAM_SDK_IMAGE (${image}) is not tagged with Wolfram Engine ${version}." >&2
+    exit 1
+  fi
   docker pull --quiet "${image}"
   installation="$(docker run --rm --entrypoint /bin/sh "${image}" -c \
     'ls -d /usr/local/Wolfram/*/*/SystemFiles/IncludeFiles/C | head -n 1 | sed "s|/SystemFiles/IncludeFiles/C\$||"')"
@@ -52,6 +59,14 @@ Linux-x86-64)
     exit 1
   fi
   echo "Wolfram installation in ${image}: ${installation}"
+  # Docker ignores the tag of an image given by digest, so check the version the image has too: the name of the
+  # installation's directory, as in /usr/local/Wolfram/WolframEngine/15.0.
+  installedVersion="$(basename "${installation}")"
+  if [[ -n "${WOLFRAM_SDK_IMAGE:-}" && "${version}" != "${installedVersion}" &&
+    "${version}" != "${installedVersion}".* ]]; then
+    echo "WOLFRAM_SDK_IMAGE (${image}) has Wolfram Engine ${installedVersion}, not ${version}." >&2
+    exit 1
+  fi
   container="$(docker create "${image}")"
   mkdir -p "${work}/installation/SystemFiles/IncludeFiles" "$(dirname "${work}/installation/${compilerAdditions}")"
   docker cp "${container}:${installation}/${includeFiles}" "${work}/installation/SystemFiles/IncludeFiles/"
@@ -61,11 +76,11 @@ Linux-x86-64)
   ;;
 MacOSX-ARM64 | MacOSX-x86-64)
   download Mac "${work}/WolframEngine.dmg"
-  hdiutil attach -nobrowse -readonly -noverify -noautoopen -mountpoint "${work}/mount" "${work}/WolframEngine.dmg" \
-    >/dev/null
+  # (hdiutil verifies the image's checksums before mounting it.)
+  hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "${work}/mount" "${work}/WolframEngine.dmg" >/dev/null
   # The Engine keeps the installation in Wolfram Engine.app/Contents/Resources/Wolfram Player.app.
-  includeDirectory="$(find "${work}/mount" -maxdepth 10 -type d -path "*/Contents/SystemFiles/IncludeFiles/C" |
-    head -n 1)"
+  includeDirectory="$(find "${work}/mount" -maxdepth 10 -type d -path "*/Contents/SystemFiles/IncludeFiles/C" \
+    -print -quit)"
   if [[ -z "${includeDirectory}" ]]; then
     echo "Could not find SystemFiles/IncludeFiles/C in the disk image." >&2
     exit 1
@@ -88,7 +103,7 @@ Windows-x86-64)
       -C "$(cygpath -w "${work}/installer")"
   fi
   # The installer may sit in a subdirectory of the archive.
-  setup="$(find "${work}/installer" -maxdepth 3 -iname setup.exe | head -n 1)"
+  setup="$(find "${work}/installer" -maxdepth 3 -iname setup.exe -print -quit)"
   if [[ -z "${setup}" ]]; then
     echo "Could not find setup.exe in the Wolfram Engine archive:" >&2
     find "${work}/installer" -maxdepth 3 >&2
@@ -102,8 +117,8 @@ Windows-x86-64)
     cat "${work}/install.log" || true
     exit 1
   }
-  includeDirectory="$(find "$(cygpath -u "${installation}")" -maxdepth 6 -type d -path "*/SystemFiles/IncludeFiles/C" |
-    head -n 1)"
+  includeDirectory="$(find "$(cygpath -u "${installation}")" -maxdepth 6 -type d -path "*/SystemFiles/IncludeFiles/C" \
+    -print -quit)"
   if [[ -z "${includeDirectory}" ]]; then
     echo "Could not find SystemFiles/IncludeFiles/C in the installed Wolfram Engine. Installer log:" >&2
     tail -n 50 "${work}/install.log" >&2 || true
@@ -118,4 +133,5 @@ Windows-x86-64)
 esac
 
 echo "Wolfram Engine ${version} SDK for ${systemID} in ${destination}:"
-find "${destination}" -maxdepth 7 | sed "s|^${destination}/||" | head -n 60
+# (sed rather than head, which would stop reading and could make find fail with SIGPIPE under pipefail.)
+find "${destination}" -maxdepth 7 | sed -n -e "s|^${destination}/||" -e '1,60p'
