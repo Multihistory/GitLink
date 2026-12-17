@@ -39,7 +39,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Set up MSVC
         if: runner.os == 'Windows'
@@ -49,7 +49,7 @@ jobs:
 
       - name: Restore dependencies
         id: deps-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/deps/${{ matrix.system-id }}
           key: deps-${{ matrix.system-id }}-${{ matrix.runner }}-${{ hashFiles('scripts/build-deps.sh') }}
@@ -67,7 +67,7 @@ jobs:
 
       - name: Restore Wolfram SDK
         id: sdk-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/wolfram-sdk/${{ matrix.system-id }}
           key: wolfram-sdk-${{ matrix.system-id }}-${{ env.WOLFRAM_SDK_VERSION }}-${{ hashFiles('scripts/get-wolfram-sdk.sh') }}
@@ -101,7 +101,7 @@ jobs:
       - name: Check library
         run: scripts/check-library.sh "${{ matrix.system-id }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: LibraryResources-${{ matrix.system-id }}
           path: GitLink/LibraryResources/${{ matrix.system-id }}
@@ -114,9 +114,9 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           pattern: LibraryResources-*
           path: build/artifacts
@@ -144,7 +144,7 @@ jobs:
       - name: Pack
         run: scripts/pack-paclet.sh "${{ steps.version.outputs.version }}" build/paclet --require-all-platforms
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: paclet
           path: build/paclet/*.paclet
@@ -173,10 +173,10 @@ jobs:
             echo "::warning::The WOLFRAM_ACTIVATION_KEYS secret is not set, so the kernel tests are skipped."
           fi
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         if: steps.keys.outputs.available == 'true'
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         if: steps.keys.outputs.available == 'true'
         with:
           name: paclet
@@ -188,7 +188,10 @@ jobs:
 
       - name: Test
         if: steps.keys.outputs.available == 'true'
-        run: wolframscript -file scripts/test.wls build/paclet/*.paclet
+        # Install it as GitLink.paclet, the name of the copy for releases/latest/download/GitLink.paclet.
+        run: |
+          cp build/paclet/GitLink-*.paclet build/GitLink.paclet
+          wolframscript -file scripts/test.wls build/GitLink.paclet
 
   release:
     name: Release
@@ -198,7 +201,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: paclet
           path: build/paclet
@@ -208,7 +211,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.paclet.outputs.version }}
         run: |
-          paclet="build/paclet/GitLink-${VERSION}.paclet"
+          # Also attach the paclet as GitLink.paclet, so that .../releases/latest/download/GitLink.paclet is always the
+          # latest release.
+          cp "build/paclet/GitLink-${VERSION}.paclet" build/paclet/GitLink.paclet
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/GitLink-${VERSION}.paclet"
           cat > notes.md <<EOF
           Install with:
@@ -219,5 +224,5 @@ jobs:
 
           Includes the libraries for MacOSX-ARM64, MacOSX-x86-64, Linux-x86-64 and Windows-x86-64.
           EOF
-          gh release create "${GITHUB_REF_NAME}" "${paclet}" --repo "${GITHUB_REPOSITORY}" \
-            --title "GitLink ${VERSION}" --notes-file notes.md --verify-tag
+          gh release create "${GITHUB_REF_NAME}" "build/paclet/GitLink-${VERSION}.paclet" build/paclet/GitLink.paclet \
+            --repo "${GITHUB_REPOSITORY}" --title "GitLink ${VERSION}" --notes-file notes.md --verify-tag

@@ -7,7 +7,11 @@ Needs["GitLink`"];
 $TestRepos = FileNameJoin[{If[StringQ[$GitLinkTestDirectory], $GitLinkTestDirectory, NotebookDirectory[]], "repos"}];
 $RepoDirectory = FileNameJoin[{$TemporaryDirectory, "PushTestRepo"}];
 $LocalDestRepoDir = FileNameJoin[{$TemporaryDirectory, "DestRepo"}];
-$RemoteDestRepoURI = "ssh://git@stash.wolfram.com:7999/~jfultz/pushunittest.git";
+(* A local bare repository, reached through a file:// URL rather than by path, stands in for a remote server. *)
+$RemoteDestRepoDir = FileNameJoin[{$TemporaryDirectory, "RemoteDestRepo"}];
+$RemoteDestRepoURI = "file://" <> If[$OperatingSystem === "Windows", "/", ""] <> StringReplace[$RemoteDestRepoDir, "\\" -> "/"];
+Quiet[DeleteDirectory[$RemoteDestRepoDir, DeleteContents->True]];
+GitClose[GitInit[$RemoteDestRepoDir, "Bare"->True]];
 Quiet[DeleteDirectory[$RepoDirectory, DeleteContents->True]];
 $Repo = GitClone[FileNameJoin[{$TestRepos, "testrepo", ".gitted"}], $RepoDirectory];
 Quiet[DeleteDirectory[$LocalDestRepoDir, DeleteContents->True]];
@@ -42,7 +46,7 @@ VerificationTest[
 	GitPush[$Repo, "remotedest","+refs/heads/master:refs/heads/master"]
 	&& GitSHA[$Repo, "master"] === GitSHA[$Repo, "remotedest/master"]
 ]
-sha = GitSHA[$Repo, "Master"];
+sha = GitSHA[$Repo, "master"];
 
 
 (* ::Text:: *)
@@ -70,6 +74,8 @@ VerificationTest[
 
 GitClose[$Repo];
 DeleteDirectory[$RepoDirectory, DeleteContents->True];
+Quiet[DeleteDirectory[$LocalDestRepoDir, DeleteContents->True]];
+Quiet[DeleteDirectory[$RemoteDestRepoDir, DeleteContents->True]];
 
 
 EndTestSection[]

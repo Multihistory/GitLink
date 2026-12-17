@@ -30,7 +30,7 @@ copySDK() {
 
 download() {
   local platform="$1" output="$2"
-  curl -fL --retry 5 --retry-all-errors -o "${output}" \
+  curl -fL --retry 5 --retry-connrefused -o "${output}" \
     "https://account.wolfram.com/dl/WolframEngine?version=${version}&platform=${platform}&downloadManager=false&includesDocumentation=false"
 }
 

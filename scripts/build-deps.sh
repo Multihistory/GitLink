@@ -99,7 +99,7 @@ fetch() {
   mkdir -p "${downloads}"
   if [[ ! -f "${file}" ]] || [[ "$(sha256 "${file}")" != "${expected}" ]]; then
     echo "Downloading ${url}..."
-    curl -fsSL --retry 5 --retry-all-errors -o "${file}.part" "${url}"
+    curl -fsSL --retry 5 --retry-connrefused -o "${file}.part" "${url}"
     mv "${file}.part" "${file}"
   fi
   local actual
@@ -157,7 +157,7 @@ cmake -S "${sources}/libssh2" -B "${sources}/libssh2/build" "${cmakeArgs[@]}" \
   -DOPENSSL_MSVC_STATIC_RT=TRUE \
   -DENABLE_ZLIB_COMPRESSION=OFF \
   -DBUILD_EXAMPLES=OFF \
-  -DBUILD_TESTING=OFF \
+  -DBUILD_TESTING=OFF
 cmake --build "${sources}/libssh2/build" --parallel "${jobs}"
 cmake --install "${sources}/libssh2/build"
 

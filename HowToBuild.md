@@ -1,26 +1,67 @@
-
 ## How to build GitLink
 
-GitLink has two buildable components: the documentation, and a shared library component which is loaded via LibraryLink.  This document covers only how to build and run the shared library component.
+GitLink has two parts: the Wolfram Language package in [GitLink](GitLink), and a shared library loaded with LibraryLink
+that wraps [libgit2](https://libgit2.org). This document covers how to build, test and pack the library.
+
+[CI](.github/workflows/ci.yml) builds the library for all the supported platforms (MacOSX-ARM64, MacOSX-x86-64,
+Linux-x86-64 and Windows-x86-64), tests it, packs the paclet, and publishes a release for each `v*` tag.
 
 #### Prerequisites
-* Version 11.1 or greater of Mathematica or Wolfram Desktop (earlier versions might work but have not been tested).
-* A C++ compiler supporting the C++14 standard and the C Compiler Driver feature of the Wolfram Language.
- * Visual Studio 2015 or later is preferred under Windows.
- * Xcode bundled with a 10.9 or later SDK is preferred on Mac.
- * gcc 5.0 or above on Linux should work.
-* A built version of libgit2 (0.26.x or 0.27.x). While it's possible to use a dynamic library build, we prefer to use the static library build, which requires a small change to the default libgit2 cmake files.
 
-#### Building GitLink
-* Open the file src/build.wl in the Wolfram system.
-* Evaluate the first three cells.  Then determine the values of the `libDirs` and `includeDir`. Ensure that the built libgit2 and its header files can be found in these locations.
-* Run the entire package.
-* If there are build errors and you need to see the unedited output, uncomment the line(s) setting the `"ShellOutputFunction"` option.
+* A Wolfram Language installation (Mathematica, Wolfram, or the free
+  [Wolfram Engine](https://www.wolfram.com/engine/)), for the LibraryLink and MathLink headers. CMake finds it in the
+  usual places, or pass `-DWOLFRAM_INSTALLATION=<installation>` (such as `/Applications/Wolfram.app/Contents`).
+  To build without one, `scripts/get-wolfram-sdk.sh <SystemID> <directory>` extracts the needed files from the Wolfram
+  Engine download, and then pass that directory as `WOLFRAM_INSTALLATION`.
+* CMake 3.16 or later, and a C++17 compiler: Xcode on macOS, GCC on Linux, or Visual Studio on Windows.
+* Perl and `curl` to build the dependencies (on Windows, Strawberry Perl, and Git Bash).
 
-#### Running GitLink
-* Build GitLink.
-* Quit and restart the kernel.
-* Run ``PacletManager`PacletDirectoryAdd["<git clone dir>/GitLink"]``.
-* Load the package using `Get` or `Needs`. E.g., ``Get["GitLink`"]``.
-* When loading the package this way, the system may choose to try to load the unbuilt source documentation pages rather than any final built documentation pages. If you want to use the documentation while in this state, it may be easiest to simply run another copy of the Wolfram system where you can access the documentation.
-* You can test that you're running the library you think you are, and the features which were used to compile libgit2, by evaluating `$GitLibraryInformation` and examining the results.
+#### Building
+
+Build the dependencies ([OpenSSL](https://www.openssl.org), [libssh2](https://libssh2.org) and libgit2, all linked
+statically, at the versions pinned in the script):
+
+    scripts/build-deps.sh
+
+This installs them in `build/deps/<SystemID>`. On a Mac, pass `MacOSX-x86-64` or `MacOSX-ARM64` to build for the other
+architecture. On Windows, run it from Git Bash in a Visual Studio x64 developer environment.
+
+Then build the library:
+
+    cmake -S . -B build/<SystemID>
+    cmake --build build/<SystemID>
+
+(add `-DCMAKE_OSX_ARCHITECTURES=x86_64` or `arm64` on a Mac, and `-G "NMake Makefiles"` on Windows). This puts the
+library in `GitLink/LibraryResources/<SystemID>`. `scripts/check-library.sh <SystemID>` checks its exports and
+dependencies.
+
+The Linux library in releases is built in the `quay.io/pypa/manylinux_2_28_x86_64` container, so that it works with
+glibc 2.28 and later. A library built on a newer distribution only works on systems at least as new.
+
+#### Running and testing
+
+Load GitLink from the repository with:
+
+    PacletDirectoryLoad["<repository>/GitLink"];
+    Needs["GitLink`"]
+
+The source version of the paclet (`2100.0`) is newer than any release, so this one is used even if a release is
+installed. `$GitLibraryInformation` shows which library was loaded and the libgit2 version and features.
+
+To run the tests:
+
+    wolframscript -file scripts/test.wls
+
+or `wolframscript -file scripts/test.wls -- AddReset Commit` for some of them. To test a packed paclet instead, pass
+the `.paclet` file (this installs it).
+
+#### Packing
+
+`scripts/pack-paclet.sh <version>` packs `GitLink` with the libraries in `GitLink/LibraryResources` into
+`build/paclet/GitLink-<version>.paclet`. Releases use dates as versions (`2026.12.17`), so that they are newer than the
+paclets Wolfram Research released.
+
+#### Updating the dependencies
+
+Change the versions and SHA-256 hashes at the top of [scripts/build-deps.sh](scripts/build-deps.sh). CI caches the
+built dependencies by the hash of that script, so it rebuilds them.

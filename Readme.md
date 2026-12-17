@@ -1,25 +1,29 @@
-
 # GitLink for Wolfram Language
 
 ![GitLinkLogo](logo.png)
 
 [![View notebooks](https://wolfr.am/lA6mO5hv)](https://wolfr.am/Dz9P40ip)
 
-GitLink is a package for integrating [git](https://git-scm.com/) functionality into the [Wolfram Language](https://www.wolfram.com/language/). GitLink supports 11.1 and later versions of Wolfram Language deployments for the desktop, including [Wolfram Desktop](https://www.wolfram.com/desktop/) and [Mathematica](https://www.wolfram.com/mathematica/).
+GitLink is a package for integrating [git](https://git-scm.com/) functionality into the [Wolfram Language](https://www.wolfram.com/language/). GitLink supports version 12.1 and later of the Wolfram Language, including [Mathematica](https://www.wolfram.com/mathematica/), [Wolfram](https://www.wolfram.com/wolfram/) and the [Wolfram Engine](https://www.wolfram.com/engine/), on macOS (Apple silicon and Intel), Linux (x86-64) and Windows (x86-64).
+
+> [!NOTE]
+> This is a maintained fork of [WolframResearch/GitLink](https://github.com/WolframResearch/GitLink), which has had no release since 2018. It builds against current versions of libgit2, libssh2 and OpenSSL, linked statically, so it doesn't depend on the libraries of the Wolfram installation. It's built, tested and released by [CI](.github/workflows/ci.yml) for all the platforms above. It stays compatible with the original GitLink.
 
 ### Installing the GitLink release
 
-The GitLink release comes in the form of a `.paclet` file, which contains the entire package and its documentation. Download the latest release from the [Github repo's releases page](https://github.com/WolframResearch/GitLink/releases). To install, run the following command in the Wolfram Language:
+The GitLink release comes in the form of a `.paclet` file, which contains the entire package and its documentation. To install the latest release, run the following command in the Wolfram Language:
 
-    PacletManager`PacletInstall["/full/path/to/GitLink.paclet"]
+    PacletInstall["https://github.com/Multihistory/GitLink/releases/latest/download/GitLink.paclet"]
+
+Each release on the [releases page](https://github.com/Multihistory/GitLink/releases) also has its own `GitLink-<version>.paclet` file, which `PacletInstall` takes as a URL or a downloaded file.
 
 This will permanently install the GitLink paclet. The Wolfram Language will always use the latest installed version of GitLink. Installed versions can be enumerated using the command:
 
-    PacletManager`PacletFind["GitLink"]
+    PacletFind["GitLink"]
 
 And all versions can be uninstalled using the command:
 
-    PacletManager`PacletUninstall["GitLink"]
+    PacletUninstall["GitLink"]
 
 ### Using GitLink
 
@@ -52,4 +56,4 @@ See the following files for more information:
 
 * [COPYING.md](COPYING.md) - GitLink license
 * [CONTRIBUTING.md](CONTRIBUTING.md) - Guidelines for contributing to GitLink
-* [HowToBuild.md](HowToBuild.md) - Instructions for building and debugging GitLink
+* [HowToBuild.md](HowToBuild.md) - Instructions for building, testing and releasing GitLink

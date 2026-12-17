@@ -665,13 +665,28 @@ GitPush[repo_GitRepo, remote_String, branch_String, OptionsPattern[]] :=
 (*Index management*)
 
 
+(* Paths (and path specs) are relative to the working directory of the repo. Make an absolute path in the working
+   directory relative to it, and leave any other path alone. *)
+repoRelativePath[repo_GitRepo, path_String] :=
+	Module[{workingDirectory = repo["WorkingDirectory"], expanded, prefix},
+		If[!StringQ[workingDirectory] || !absolutePathQ[path], Return[path]];
+		expanded = ExpandFileName[path];
+		prefix = StringTrim[ExpandFileName[workingDirectory], $PathnameSeparator | "/" ~~ EndOfString] <> $PathnameSeparator;
+		Which[
+			expanded <> $PathnameSeparator === prefix, "*",
+			StringStartsQ[expanded, prefix, IgnoreCase -> ($OperatingSystem =!= "Unix")], StringDrop[expanded, StringLength[prefix]],
+			True, path
+		]
+	];
+
+absolutePathQ[path_String] := StringMatchQ[path, ("/" | "~" | "\\\\" | (LetterCharacter ~~ ":" ~~ ("\\" | "/"))) ~~ ___];
+
+
 Options[GitAdd] = {"Force"->False};
 
 (* returns True/False, sets the branch on the given commit *)
 GitAdd[repo_GitRepo, path_String, OptionsPattern[]] :=
-	Module[{relativePath = path}, (* fixme *)
-		GL`GitAddRemovePath[repo["GitDirectory"], relativePath, "GitAdd", OptionValue["Force"]]
-	];
+	GL`GitAddRemovePath[repo["GitDirectory"], repoRelativePath[repo, path], "GitAdd", OptionValue["Force"]];
 GitAdd[repo_GitRepo, All, opts:OptionsPattern[]] := GitAdd[repo, "*", opts]
 GitAdd[repo_GitRepo, paths:{___String}, opts:OptionsPattern[]] :=
 	Flatten[GitAdd[repo, #, opts]& /@ paths]
@@ -681,9 +696,7 @@ Options[GitReset] = {};
 
 (* returns True/False, sets the branch on the given commit *)
 GitReset[repo_GitRepo, path_String, OptionsPattern[]] :=
-	Module[{relativePath = path}, (* fixme *)
-		GL`GitAddRemovePath[repo["GitDirectory"], relativePath, "GitReset", False]
-	];
+	GL`GitAddRemovePath[repo["GitDirectory"], repoRelativePath[repo, path], "GitReset", False];
 GitReset[repo_GitRepo, All, opts:OptionsPattern[]] := GitReset[repo, "*", opts]
 GitReset[repo_GitRepo, paths:{___String}, opts:OptionsPattern[]] :=
 	Flatten[GitReset[repo, #, opts]& /@ paths]

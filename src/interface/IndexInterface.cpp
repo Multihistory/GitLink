@@ -32,7 +32,9 @@ EXTERN_C DLLEXPORT int GitAddRemovePath(WolframLibraryData libData, MLINK lnk)
 
 	if (repo.isValid())
 	{
-		FileNameSet candidateFilenames = RepoStatus(repo, false, force.asBool()).allFileNames();
+		// Recurse into untracked directories, so that adding a new directory adds the files in it (libgit2 can't add
+		// a directory itself).
+		FileNameSet candidateFilenames = RepoStatus(repo, false, force.asBool(), true).allFileNames();
 		std::deque<std::string> actualFilenames = candidateFilenames.getPathSpecMatches(path);
 
 		int result = 0;

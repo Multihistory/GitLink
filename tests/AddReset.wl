@@ -8,7 +8,7 @@ $Repo = GitClone[FileNameJoin[{$TestRepos, "testrepo", ".gitted"}], $RepoDirecto
 SetDirectory[$RepoDirectory];
 changefile[filename_] := Module[{strm = OpenAppend[filename]},
 	WriteString[strm, "\nnew line\n"]; Close[strm]];
-fullpath[path_] := FileNameJoin[{$RepoDirectory, path}]
+fullPath[path_] := FileNameJoin[{$RepoDirectory, path}]
 
 
 VerificationTest[
@@ -50,13 +50,13 @@ DeleteFile["newfile.txt"]
 
 
 (* ::Subsubsection:: *)
-(*One-argument add*)
+(*Add with an absolute path*)
 
 
 VerificationTest[
 	Export["newfile.txt", Range[5], "Text"];
 	{
-		GitAdd[FileNameJoin[fullPath["newfile.txt"]]] === {fullPath["newfile.txt"]}
+		GitAdd[$Repo, fullPath["newfile.txt"]] === {"newfile.txt"}
 		, Values@GitStatus[$Repo][[{"New","IndexNew"}]] === {{},{"newfile.txt"}}
 	},
 	{True, True}
@@ -64,12 +64,12 @@ VerificationTest[
 
 
 (* ::Subsubsection:: *)
-(*One-argument reset*)
+(*Reset with an absolute path*)
 
 
 VerificationTest[
 	{
-		GitReset[fullPath["newfile.txt"]] === {fullPath["newfile.txt"]}
+		GitReset[$Repo, fullPath["newfile.txt"]] === {"newfile.txt"}
 		, Values@GitStatus[$Repo][[{"New","IndexNew"}]] === {{"newfile.txt"},{}}
 	},
 	{True, True}
@@ -102,10 +102,11 @@ VerificationTest[
 VerificationTest[
 	{
 		Sort[GitReset[$Repo, "newdir"]] === Sort[filelist]
-		, Values@GitStatus[$Repo][[{"New","IndexNew"}]] === {Sort[filelist],{}}
+		, Values@GitStatus[$Repo, "RecurseUntrackedDirectories" -> True][[{"New","IndexNew"}]] === {Sort[filelist],{}}
+		, Values@GitStatus[$Repo][[{"New","IndexNew"}]] === {{"newdir/"},{}}
 	}
 	,
-	{True, True}
+	{True, True, True}
 ]
 DeleteDirectory["newdir", DeleteContents->True];
 
