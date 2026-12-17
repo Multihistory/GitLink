@@ -99,9 +99,10 @@ fetch() {
   mkdir -p "${downloads}"
   if [[ ! -f "${file}" ]] || [[ "$(sha256 "${file}")" != "${expected}" ]]; then
     echo "Downloading ${url}..."
-    # (The curl of manylinux2014 is too old for --retry-connrefused.)
+    # (The curl of manylinux2014 is too old for --retry-connrefused. grep reads all of the help: with grep -q, curl
+    # could die with SIGPIPE, which pipefail would take for no match.)
     local retry=(--retry 5)
-    if curl --help all 2>/dev/null | grep -q -- --retry-connrefused; then retry+=(--retry-connrefused); fi
+    if curl --help all 2>/dev/null | grep -- --retry-connrefused >/dev/null; then retry+=(--retry-connrefused); fi
     curl -fsSL "${retry[@]}" -o "${file}.part" "${url}"
     mv "${file}.part" "${file}"
   fi
