@@ -41,4 +41,5 @@ namespace Message
 	const char* CheckoutConflict = "checkoutconflict";
 	const char* BadFormat = "badformat";
 	const char* InvalidArguments = "invalidarguments";
+	const char* NotOwner = "notowner";
 }
