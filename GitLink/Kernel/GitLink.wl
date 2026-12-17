@@ -952,7 +952,9 @@ Module[{props = GitProperties[repo], localBranches, remoteBranches, remotes},
 	remoteBranches = Replace[OptionValue["UpstreamBranch"], {s_String :> {s}, _ :> props["RemoteBranches"]}];
 	remotes = Replace[OptionValue["UpstreamRemote"], {s_String :> {s}, _ :> Keys[props["Remotes"]]}];
 
-	If[!MemberQ[localBranches, refName],
+	(* A ref which isn't a local branch may be a remote branch to track, but HEAD is not: it would match the symbolic
+	   ref origin/HEAD, which clones have. *)
+	If[refName =!= "HEAD" && !MemberQ[localBranches, refName],
 		remoteBranches = Cases[remoteBranches, Alternatives @@ (# <> "/" <> refName &)/@ remotes];
 		If[MatchQ[remoteBranches, {__String}],
 			GitCreateBranch[repo, refName, First[remoteBranches], "UpstreamBranch" -> Automatic]
