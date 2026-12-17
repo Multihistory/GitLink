@@ -59,8 +59,10 @@ jobs:
         run: |
           if [[ "${{ matrix.system-id }}" == Linux-x86-64 ]]; then
             # Build in a manylinux container, so that the library works with glibc 2.28 (as Wolfram 15 requires).
+            # The container runs as root, so give the files it creates back to the runner's user.
             docker run --rm -v "${PWD}:/work" -w /work "${MANYLINUX_IMAGE}" bash -c \
-              "dnf install -y -q perl-IPC-Cmd perl-Time-Piece >/dev/null && scripts/build-deps.sh Linux-x86-64"
+              "dnf install -y -q perl-IPC-Cmd perl-Time-Piece >/dev/null && scripts/build-deps.sh Linux-x86-64;
+              status=\$?; chown -R $(id -u):$(id -g) build; exit \$status"
           else
             scripts/build-deps.sh "${{ matrix.system-id }}"
           fi
@@ -83,7 +85,8 @@ jobs:
           Linux-x86-64)
             docker run --rm -v "${PWD}:/work" -w /work "${MANYLINUX_IMAGE}" bash -c "
               cmake -S . -B build/Linux-x86-64 -DCMAKE_BUILD_TYPE=Release -DWOLFRAM_INSTALLATION=/work/${sdk} &&
-              cmake --build build/Linux-x86-64 --parallel"
+              cmake --build build/Linux-x86-64 --parallel;
+              status=\$?; chown -R $(id -u):$(id -g) build GitLink/LibraryResources; exit \$status"
             ;;
           MacOSX-*)
             if [[ "${{ matrix.system-id }}" == MacOSX-ARM64 ]]; then arch=arm64; else arch=x86_64; fi
