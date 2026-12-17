@@ -377,6 +377,70 @@ VerificationTest[
 ]
 
 
+(* A merge left in progress doesn't survive a checkout of another branch, as with git checkout: the next commit on that
+   branch was made a merge of the old merge heads. *)
+VerificationTest[
+	withRepo[
+		Module[{c0, feature, c1, c2, gitFile},
+			gitFile[name_] := FileNameJoin[{$Repo["GitDirectory"], name}];
+			writeFile["f.txt", "f0"];
+			c0 = GitCommit[$Repo, "c0"];
+			GitCreateBranch[$Repo, "third", c0];
+			feature = GitCommit[$Repo, "feature", tree[<|"f.txt" -> "f0", "b.txt" -> "b1"|>], {GitSHA[c0]}];
+			GitCreateBranch[$Repo, "feature", feature];
+			writeFile["f.txt", "f1"];
+			c1 = GitCommit[$Repo, "c1"];
+			GitMerge[$Repo, "feature", "AllowCommit" -> False];
+			{
+				GitProperties[$Repo, "State"],
+				(* abandon the merge, and switch branches *)
+				GitReset[$Repo, "b.txt"];
+				DeleteFile[FileNameJoin[{$RepoDirectory, "b.txt"}]];
+				GitCheckoutReference[$Repo, "third"] === c0,
+				GitProperties[$Repo, "State"],
+				FileExistsQ /@ gitFile /@ {"MERGE_HEAD", "MERGE_MODE"},
+				writeFile["t.txt", "t"];
+				c2 = GitCommit[$Repo, "c2"];
+				c2["Parents"] === {c0},
+				files[c2]
+			}
+		]]
+	,
+	{"Merge", True, "None", {False, False}, True, <|"f.txt" -> "f0", "t.txt" -> "t"|>}
+	,
+	TestID -> "commits-merges-CheckoutEndsMerge"
+]
+
+
+(* While a merge is in progress, merging into the checked-out branch is refused, as git does (the checkout of the result
+   dropped it), but merging into another branch isn't. A forced checkout of another branch ends the merge, too. *)
+VerificationTest[
+	withRepo[
+		Module[{c0, a, b},
+			writeFile["f.txt", "f0"]; writeFile["g.txt", "g0"];
+			c0 = GitCommit[$Repo, "c0"];
+			a = GitCommit[$Repo, "a", tree[<|"f.txt" -> "f1", "g.txt" -> "g0"|>], {GitSHA[c0]}];
+			b = GitCommit[$Repo, "b", tree[<|"f.txt" -> "f0", "g.txt" -> "g1"|>], {GitSHA[c0]}];
+			GitCreateBranch[$Repo, "other", c0];
+			GitMerge[$Repo, a, "AllowCommit" -> False, "AllowFastForward" -> False];
+			{
+				GitProperties[$Repo, "State"],
+				GitMerge[$Repo, b],
+				GitMerge[$Repo, b, "other"] === b,
+				ToGitObject[$Repo, "master"] === c0,
+				GitProperties[$Repo, "State"],
+				GitCheckoutReference[$Repo, "other", "Force" -> True];
+				GitProperties[$Repo, "HeadBranch"],
+				GitProperties[$Repo, "State"]
+			}
+		]]
+	,
+	{"Merge", Failure["MergeNotAllowed", <||>], True, True, "Merge", "other", "None"}
+	,
+	TestID -> "commits-merges-MergeDuringMerge"
+]
+
+
 (* ::Subsection:: *)
 (*GitCherryPick*)
 
@@ -448,6 +512,33 @@ VerificationTest[
 	{GitCherryPick::badcommitish}
 	,
 	TestID -> "commits-merges-CherryPickIntoWorkingTree"
+]
+
+
+(* The commit of a cherry-pick ends it, as git commit does: CHERRY_PICK_HEAD and MERGE_MSG stayed, so that a later git commit
+   took the author of the cherry-picked commit, and an index-only merge was refused. *)
+VerificationTest[
+	withRepo[
+		Module[{m0, picked, feature, c1, gitFile},
+			gitFile[name_] := FileNameJoin[{$Repo["GitDirectory"], name}];
+			writeFile["a", "a0"];
+			m0 = GitCommit[$Repo, "m0"];
+			picked = commit[<|"a" -> "a0", "c" -> "c1"|>, {m0}, "AuthorSignature" -> <|"Name" -> "Picker", "Email" -> "picker@example.com"|>];
+			feature = commit[<|"a" -> "a1"|>, {m0}];
+			{
+				GitCherryPick[$Repo, picked, "master"],
+				GitProperties[$Repo, "State"],
+				c1 = GitCommit[$Repo, "c1"];
+				{files[c1], c1["Parents"] === {m0}},
+				GitProperties[$Repo, "State"],
+				FileExistsQ /@ gitFile /@ {"CHERRY_PICK_HEAD", "MERGE_MSG"},
+				GitMerge[$Repo, feature, "AllowCommit" -> False] === c1
+			}
+		]]
+	,
+	{True, "CherryPick", {<|"a" -> "a0", "c" -> "c1"|>, True}, "None", {False, False}, True}
+	,
+	TestID -> "commits-merges-CommitEndsCherryPick"
 ]
 
 

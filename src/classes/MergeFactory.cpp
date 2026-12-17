@@ -148,7 +148,7 @@ bool MergeFactory::writeMergeState_(const git_oid& headOid)
 	if (writeGitDirFile(repo, "MERGE_MODE", allowFastForward_ ? "" : "no-ff") &&
 		writeGitDirFile(repo, "MERGE_HEAD", mergeHeads))
 		return true;
-	git_repository_state_cleanup(repo);
+	repo_.cleanupOperationState();
 	return false;
 }
 
@@ -264,6 +264,14 @@ void MergeFactory::write(MLINK lnk)
 
 void MergeFactory::doMerge(WolframLibraryData libData)
 {
+	// Like git merge, don't merge into the branch which is checked out while a merge (or a cherry-pick, ...) is in
+	// progress: checking out the result would drop it (and the next commit would include its heads).
+	if (destIsHead_() && repo_.operationInProgress())
+	{
+		resultFailureType_ = "MergeNotAllowed";
+		return;
+	}
+
 	if (!buildStrippedMergeSources_())
 		return;
 
@@ -399,14 +407,14 @@ void MergeFactory::doMerge(WolframLibraryData libData)
 		git_checkout_options checkoutOpts;
 		git_checkout_options_init(&checkoutOpts, GIT_CHECKOUT_OPTIONS_VERSION);
 		checkoutOpts.checkout_strategy = GIT_CHECKOUT_SAFE;
-		if (!destIsHead_() || git_repository_is_bare(repo) || git_repository_state(repo) != GIT_REPOSITORY_STATE_NONE ||
+		if (!destIsHead_() || git_repository_is_bare(repo) || repo_.operationInProgress() ||
 			git_reference_name_to_id(&headOid, repo, "HEAD") != 0)
 			resultFailureType_ = "MergeNotAllowed";
 		else if (!writeMergeState_(headOid))
 			resultFailureType_ = "GitWriteFailed";
 		else if (git_checkout_index(repo, workingIndex, &checkoutOpts) != 0)
 		{
-			git_repository_state_cleanup(repo);
+			repo_.cleanupOperationState();
 			resultFailureType_ = "WorkingTreeConflicts";
 		}
 		else

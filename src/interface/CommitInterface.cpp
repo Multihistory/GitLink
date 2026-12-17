@@ -60,6 +60,30 @@ EXTERN_C DLLEXPORT int GitCommitProperties(WolframLibraryData libData, MLINK lnk
 	return LIBRARY_NO_ERROR;
 }
 
+/// Whether a commit with these parents concludes the merge, cherry-pick or revert in progress, if any, as git
+/// commit does: it's a commit on HEAD (whose first parent is HEAD's commit). Then the files that record the
+/// operation (MERGE_HEAD, CHERRY_PICK_HEAD, MERGE_MSG, ...) are to be removed, so that they don't make a later
+/// commit a merge, or give it the author of the cherry-picked commit.
+static bool concludesOperation(const GitLinkRepository& repo, const GitLinkCommitDeque& parents)
+{
+	git_oid headOid;
+	if (parents.size() == 0 || git_reference_name_to_id(&headOid, repo.repo(), "HEAD") != 0)
+		return false;
+	if (!git_oid_equal(parents.front().oid(), &headOid))
+		return false;
+	switch (git_repository_state(repo.repo()))
+	{
+		case GIT_REPOSITORY_STATE_MERGE:
+		case GIT_REPOSITORY_STATE_CHERRYPICK:
+		case GIT_REPOSITORY_STATE_CHERRYPICK_SEQUENCE:
+		case GIT_REPOSITORY_STATE_REVERT:
+		case GIT_REPOSITORY_STATE_REVERT_SEQUENCE:
+			return true;
+		default:
+			return false;
+	}
+}
+
 EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 {
 	long argCount;
@@ -102,12 +126,12 @@ EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 	}
 	else
 	{
-		bool concludesMerge = MergeFactory::addMergeHeads(repo, parents);
+		MergeFactory::addMergeHeads(repo, parents);
 		GitLinkCommit commit(repo, tree, parents, author, committer, message);
 		if (!commit.isValid())
 			commit.mlHandleError(libData, "GitCommit");
-		else if (concludesMerge)
-			git_repository_state_cleanup(repo.repo());
+		else if (concludesOperation(repo, parents))
+			repo.cleanupOperationState();
 		commit.write(lnk);
 	}
 

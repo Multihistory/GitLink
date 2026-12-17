@@ -49,7 +49,20 @@ public:
 
 	bool push(WolframLibraryData libData, const char* remoteName, const char* privateKeyFile, const char* branch);
 
+	/// Points HEAD to refName (a branch, or else a commit, detached). If that moves HEAD to another commit or to
+	/// another branch, it cleans up a merge, cherry-pick or revert in progress, as git checkout does (see
+	/// cleanupOperationState).
 	bool setHead(const char* refName);
+
+	/// Whether a merge, cherry-pick, revert, rebase or the like is in progress (git_repository_state, except for
+	/// a bisect, which other commands can run in).
+	bool operationInProgress() const;
+
+	/// Removes the files that record a merge, cherry-pick or revert in progress (MERGE_HEAD, CHERRY_PICK_HEAD,
+	/// MERGE_MSG, ...), as git does when a commit concludes it, or when HEAD moves to another branch or commit.
+	/// Unlike git_repository_state_cleanup, it leaves rebases, bisects and sequences of cherry-picks or reverts
+	/// (sequencer/) alone.
+	void cleanupOperationState() const;
 
 	bool checkoutHead(WolframLibraryData libData, const MLExpr& strategy, const MLExpr& notifyFlags);
 

@@ -27,6 +27,7 @@
 #if WIN
 #include <shlwapi.h>
 #include <codecvt>
+#include <filesystem>
 #endif
 
 // The name of the message General::notowner
@@ -283,6 +284,68 @@ bool GitLinkRepository::push(WolframLibraryData libData, const char* remoteName,
 	return (errorCode() == NULL);
 }
 
+namespace
+{
+	/// Where HEAD points: the commit (unless HEAD is unborn), and the branch (unless HEAD is detached)
+	struct HeadPosition
+	{
+		bool hasCommit = false;
+		git_oid commit;
+		std::string branch;
+
+		explicit HeadPosition(git_repository* repo)
+		{
+			git_reference* head = NULL;
+			if (git_reference_lookup(&head, repo, "HEAD") == 0)
+			{
+				if (git_reference_type(head) == GIT_REFERENCE_SYMBOLIC && git_reference_symbolic_target(head) != NULL)
+					branch = git_reference_symbolic_target(head);
+				git_reference_free(head);
+			}
+			hasCommit = (git_reference_name_to_id(&commit, repo, "HEAD") == 0);
+			git_error_clear();
+		}
+
+		/// Whether HEAD moved to another commit, or from one branch to another. (Moving between a branch and a
+		/// detached HEAD at the same commit isn't a switch: GitMerge and GitCommit do that to move the branch.)
+		bool switchedTo(const HeadPosition& other) const
+		{
+			if (hasCommit != other.hasCommit || (hasCommit && !git_oid_equal(&commit, &other.commit)))
+				return true;
+			return !branch.empty() && !other.branch.empty() && branch != other.branch;
+		}
+	};
+}
+
+bool GitLinkRepository::operationInProgress() const
+{
+	if (!isValid())
+		return false;
+	int state = git_repository_state(repo_);
+	return state != GIT_REPOSITORY_STATE_NONE && state != GIT_REPOSITORY_STATE_BISECT;
+}
+
+void GitLinkRepository::cleanupOperationState() const
+{
+	// what git's remove_branch_state removes (except that git also removes sequencer/ after the last commit of a
+	// sequence)
+	static const char* stateFiles[] = { "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "MERGE_RR", "AUTO_MERGE",
+		"SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD" };
+
+	if (!isValid())
+		return;
+	for (const char* name : stateFiles)
+	{
+		std::string path = std::string(git_repository_path(repo_)) + name;
+#if WIN
+		// the path is UTF-8, which remove doesn't take on Windows
+		_wremove(std::filesystem::u8path(path).c_str());
+#else
+		remove(path.c_str());
+#endif
+	}
+}
+
 bool GitLinkRepository::setHead(const char* refName)
 {
 	git_reference* reference = NULL;
@@ -295,6 +358,7 @@ bool GitLinkRepository::setHead(const char* refName)
 	}
 	clearError();
 	git_error_clear();
+	const HeadPosition oldHead(repo_);
 	if (git_reference_dwim(&reference, repo_, refName))
 	{
 		GitLinkCommit commit(*this, refName);
@@ -312,6 +376,11 @@ bool GitLinkRepository::setHead(const char* refName)
 
 	if (reference != NULL)
 		git_reference_free(reference);
+
+	// A merge (or the like) left in progress would otherwise be concluded by the next commit on the new branch,
+	// which would get the merged heads as parents.
+	if (errorCode() == NULL && oldHead.switchedTo(HeadPosition(repo_)))
+		cleanupOperationState();
 	return errorCode() == NULL;
 }
 
