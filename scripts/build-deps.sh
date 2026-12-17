@@ -216,6 +216,18 @@ if [[ "${systemID}" == Windows-x86-64 ]]; then
   fi
   rm -f "${sources}/libgit2/include/git2/common.h.orig"
 fi
+if [[ "${systemID}" == MacOSX-* ]]; then
+  # libgit2 gives some targets its own headers and those of its bundled dependencies as SYSTEM (-isystem) directories,
+  # which come after the -I/usr/local/include that Apple clang adds, so Homebrew's git2 and pcre2 headers would replace
+  # them (as they did for xdiff on GitHub's Intel runners). Make them ordinary -I directories.
+  find "${sources}/libgit2" -name CMakeLists.txt -exec \
+    sed -i.orig -E 's/target_include_directories\(([A-Za-z0-9_]+) SYSTEM /target_include_directories(\1 /' {} +
+  find "${sources}/libgit2" -name 'CMakeLists.txt.orig' -delete
+  if grep -rqE 'target_include_directories\([A-Za-z0-9_]+ SYSTEM' --include=CMakeLists.txt "${sources}/libgit2"; then
+    echo "Could not remove SYSTEM from libgit2's include directories." >&2
+    exit 1
+  fi
+fi
 libgit2Args=(
   -DBUILD_TESTS=OFF
   -DBUILD_CLI=OFF
