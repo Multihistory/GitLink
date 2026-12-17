@@ -7,7 +7,7 @@ GitStatus::barerepo = "GitStatus was called on a bare repo.";
 General::fetchfailed = "A git fetch operation failed with the error \"`1`\".";
 General::noconnect = "The git remote failed to connect with the error \"`1`\".";
 General::downloadfailed = "The git remote connected, but the download operation failed with the error \"`1`\".";
-General::updatetipsfailed = "The git fetch operation failed to update the branch references.";
+General::updatetipsfailed = "A git fetch or push failed to update the branch references with the error \"`1`\".";
 General::badcommitish = "GitLink expected a valid commit specification.";
 General::noparent = "GitLink failed to create a valid commit because the parent commit was invalid.";
 General::noindex = "The operation failed because the git index could not be found.";
@@ -16,8 +16,8 @@ General::nomessage = "GitLink failed to create a valid commit because a log mess
 General::gitcommiterror = "A git commit failed.";
 General::cantwritetree = "GitLink failed to write a tree.";
 General::cantwriteindex = "GitLink failed to update the index.";
-General::nodefaultusername = "GitLink failed to create a valid commit because there is no default username. Configure a username in git by calling, e.g., 'git config --global user.name \"John Doe\"', and 'git config --global user.email \"johndoe@example.com\".";
-GitPush::uploadfailed = "GitPush failed to upload its objects to the remote.";
+General::nodefaultusername = "GitLink failed to create a valid commit or tag because there is no default username. Configure a username in git by calling, e.g., 'git config --global user.name \"John Doe\"', and 'git config --global user.email \"johndoe@example.com\"'.";
+GitPush::uploadfailed = "GitPush failed to upload its objects to the remote with the error \"`1`\".";
 General::refnotpushed = "Git failed to push a reference with the message \"`1`\"";
 GitCreateBranch::invalidspec = "GitCreateBranch failed to create a branch because it was given the invalid branch name \"`1`\".";
 GitCreateBranch::refexists = "GitCreateBranch failed to create a branch because it was given the branch name \"`1`\", which already exists.";
@@ -48,3 +48,33 @@ GitPull::noupstream = "GitPull failed to work because no upstream branch is defi
 General::noancfile = "GitLink could not determine an ancestor file for resolving conflicts while merging.";
 General::noconfunc = "A git merge failed, and no conflict functions were found to address the failure.";
 General::incompatexprs = "Encountered inconsistent heads `1` while attempting the \"ChooseBothArguments\" merge handler.";
+
+(* remote *)
+General::notowner = "GitLink can't open the repository at \"`1`\" because it is owned by another user. If you trust it, add it to git's safe.directory setting, e.g., with 'git config --global --add safe.directory <path>'.";
+
+(* trees-index-refs *)
+General::barerepo = "The operation cannot be performed on a bare repo.";
+
+(* wolfram-language *)
+GitClone::nocreate = "GitClone could not create the directory `1`.";
+General::outsiderepo = "The path `1` is not in the working directory `2` of the repo, so it matches no files.";
+GitMerge::nobranch = "GitMerge failed because there is no local branch named \"`1`\".";
+GitMerge::hasconflicts = "The merge resulted in conflicts which could not be resolved.";
+GitPull::badcommit = "GitPull expected a valid commit, but was given `1`.";
+GitLink`Private`GitCheckoutFiles::refNotFound = "The reference \"`1`\" was not found.";
+GitLink`Private`handleConflicts::invassoc = "A conflict function was given an invalid description of the conflict.";
+GitLink`Private`handleConflicts::gitreadbloberr = "A conflict function could not read the conflicting versions of the file.";
+GitLink`Private`handleConflicts::importerr = "A conflict function could not import the conflicting versions of the file.";
+GitLink`Private`handleConflicts::conflict = "The \"ChooseBothArguments\" conflict function found an argument which was changed differently in both versions.";
+GitLink`Private`handleConflicts::signednb = "Signed notebooks cannot be merged.";
+GitLink`Private`handleConflicts::nbmergefail = "The \"StandardNotebookMerge\" conflict function could not merge the notebooks.";
+GitLink`Private`handleConflicts::notinert = "The \"StandardNotebookMerge\" conflict function did not merge the notebooks, as reading one of them could run code in it.";
+GitLink`Private`conflictHandler::unknownmergetype = "\"`1`\" is not a known conflict function.";
+
+(* commits-merges *)
+General::badsignature = "The value of the \"`1`\" option is not a valid signature. Use Automatic, the result of GitSignature, or an Association with string values for \"Name\" and \"Email\" and an optional DateObject for \"TimeStamp\".";
+
+(* review fixes, C++ *)
+GitReadBlob::linearsyntax = "GitReadBlob did not read the blob `1` as \"HeldExpressions\", as reading it could run code in it: it has linear syntax (\\!) outside of strings, or another way to write some.";
+GitReadBlob::toolarge = "The blob `1` has `2` bytes, which is more than GitReadBlob can read (2147483647 bytes).";
+GitMerge::inprogress = "GitMerge can't merge into the branch that is checked out while the repository's \"State\" is \"`1`\". Finish that operation first (e.g., commit a merge with GitCommit), or abort it (e.g., with git merge --abort).";

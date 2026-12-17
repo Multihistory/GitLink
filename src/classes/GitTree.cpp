@@ -12,6 +12,7 @@
 #include "mathlink.h"
 #include "WolframLibrary.h"
 #include "git2.h"
+#include "git2/sys/errors.h"
 #include "GitLinkRepository.h"
 #include "GitLinkCommit.h"
 #include "GitTree.h"
@@ -33,8 +34,11 @@ static bool git_tree_entry_equal(const git_tree_entry* a, const git_tree_entry* 
 GitTree::GitTree(const GitLinkRepository& repo, git_index* index)
 	: repo_(repo.key())
 {
-	if (!git_index_write_tree_to(&oid_, index, repo.repo()))
-		git_tree_lookup(&tree_, repo.repo(), &oid_);
+	// fails, e.g., if the index has conflicts
+	if (git_index_write_tree_to(&oid_, index, repo.repo()) != 0)
+		setError(Message::CantWriteTree);
+	else if (git_tree_lookup(&tree_, repo.repo(), &oid_) != 0)
+		setError(Message::NoTree);
 }
 
 GitTree::GitTree(const GitLinkRepository& repo, const char* reference)
@@ -56,7 +60,7 @@ GitTree::GitTree(const MLExpr& expr)
 	if (e.testSymbol("Automatic") && repo_.isValid())
 	{
 		git_index* index;
-		if (!git_repository_index(&index, repo_.repo()))
+		if (repo_.index(&index) == 0)
 		{
 			if (!git_index_write_tree(&oid_, index))
 				git_tree_lookup(&tree_, repo_.repo(), &oid_);
@@ -67,13 +71,15 @@ GitTree::GitTree(const MLExpr& expr)
 	}
 	if (e.testHead("GitObject") && e.length() == 2 && e.part(1).isString())
 		e = e.part(1);
-	if (repo_.isValid() && e.isString())
+	if (!repo_.isValid())
+		propagateError(repo_);
+	else if (e.isString())
 	{
 		const char* sha = e.asString();
 		if (git_oid_fromstr(&oid_, sha) != 0)
-			errCode_ = Message::BadSHA;
+			setError(Message::BadSHA);
 		else if (git_tree_lookup(&tree_, repo_.repo(), &oid_) != 0)
-			errCode_ = Message::NoTree;
+			setError(Message::NoTree);
 	}
 }
 
@@ -92,21 +98,29 @@ void GitTree::write(MLINK lnk) const
 		helper.putSymbol("$Failed");
 }
 
-void GitTree::writeContents(MLINK lnk, int depth) const
+bool GitTree::writeContents(MLINK lnk, int depth) const
 {
-	if (tree_ != NULL)
+	if (tree_ == NULL)
+		return false;
+
+	// Collect the entries first, so that nothing is written if a subtree can't be read.
+	MLExpr contents;
+	int result;
 	{
-		MLHelper helper(lnk);
+		MLHelper helper(MLLinkEnvironment(lnk), contents);
 		helper_ = &helper;
 		helper.beginList();
 
 		depth_ = depth;
-		git_tree_walk(tree_, GIT_TREEWALK_PRE, GitTree::writeTreeEntry_, (void*)this);
+		root_.clear();
+		result = git_tree_walk(tree_, GIT_TREEWALK_PRE, GitTree::writeTreeEntry_, (void*)this);
 		depth_ = 1;
 		helper_ = NULL;
 	}
-	else
-		MLPutSymbol(lnk, "$Failed");
+	if (result < 0)
+		return false;
+	contents.putToLink(lnk);
+	return true;
 }
 
 int GitTree::writeTreeEntry_(const char* root, const git_tree_entry* entry, void* payload)
@@ -120,20 +134,22 @@ int GitTree::writeTreeEntry_(const char* root, const git_tree_entry* entry, void
 	// a tree, so we can't track depth.  I.e., one could implement depth == 1 or depth == MAX_INT,
 	// but depth == 2 would be very challenging.  So, instead, we just create a new tree walker
 	// on the subtree.
-	if (tree->depth_ > 1 && git_tree_entry_type(entry) == GIT_OBJ_TREE)
+	if (tree->depth_ > 1 && git_tree_entry_type(entry) == GIT_OBJECT_TREE)
 	{
+		// A missing subtree (e.g., in a corrupt or partial clone) aborts the walk.
+		git_tree* subtree = NULL;
+		if (git_tree_lookup(&subtree, tree->repo_.repo(), git_tree_entry_id(entry)) != 0)
+			return -1;
 		size_t oldRootSize = tree->root_.size();
 		if (!tree->root_.empty())
 			tree->root_ += '/';
 		tree->root_ += git_tree_entry_name(entry);
-		git_tree* subtree;
-		git_tree_lookup(&subtree, tree->repo_.repo(), git_tree_entry_id(entry));
 		tree->depth_--;
-		git_tree_walk(subtree, GIT_TREEWALK_PRE, GitTree::writeTreeEntry_, payload);
+		int result = git_tree_walk(subtree, GIT_TREEWALK_PRE, GitTree::writeTreeEntry_, payload);
 		tree->depth_++;
 		git_tree_free(subtree);
 		tree->root_.resize(oldRootSize);
-		return 1;
+		return (result < 0) ? result : 1;
 	}
 
 	helper->beginFunction("Association");
@@ -167,15 +183,24 @@ int GitTree::writeTreeEntry_(const char* root, const git_tree_entry* entry, void
 	return 1;
 }
 
-PathSet GitTree::getDiffPaths(const GitTree& theirTree) const
+bool GitTree::getDiffPaths(const GitTree& theirTree, PathSet& files) const
 {
-	PathSet files;
-	PathSet disjointFiles; // this is required to work around a libgit2 bug
 	TreeEntryMap ourTreeEntries;
 	TreeEntryMap theirTreeEntries;
 
-	git_tree_walk(tree_, GIT_TREEWALK_PRE, GitTree::addTreeEntryToMap_, (void*) &ourTreeEntries);
-	git_tree_walk(theirTree.tree_, GIT_TREEWALK_PRE, GitTree::addTreeEntryToMap_, (void*) &theirTreeEntries);
+	files.clear();
+	if (tree_ == NULL || theirTree.tree_ == NULL)
+		return false;
+	// Stop at the first failure, so that libgit2's error is the one which says why.
+	if (git_tree_walk(tree_, GIT_TREEWALK_PRE, GitTree::addTreeEntryToMap_, (void*) &ourTreeEntries) != 0 ||
+		git_tree_walk(theirTree.tree_, GIT_TREEWALK_PRE, GitTree::addTreeEntryToMap_, (void*) &theirTreeEntries) != 0)
+	{
+		for (auto& entry : ourTreeEntries)
+			git_tree_entry_free(entry.second);
+		for (auto& entry : theirTreeEntries)
+			git_tree_entry_free(entry.second);
+		return false;
+	}
 
 	for (auto& entry : ourTreeEntries)
 	{
@@ -186,11 +211,7 @@ PathSet GitTree::getDiffPaths(const GitTree& theirTree) const
 			theirTreeEntries[path] = NULL;
 		}
 		else
-		{
 			files.insert(path);
-			if (!theirTreeEntries.count(path))
-				disjointFiles.insert(path);
-		}
 		git_tree_entry_free(entry.second);
 		entry.second = NULL;
 	}
@@ -202,47 +223,20 @@ PathSet GitTree::getDiffPaths(const GitTree& theirTree) const
 			files.insert(entry.first);
 			git_tree_entry_free(entry.second);
 			entry.second = NULL;
-			if (!ourTreeEntries.count(entry.first))
-				disjointFiles.insert(entry.first);
 		}
 	}
 
-	// What a royal pain in the ass.  git_checkout_options' GIT_CHECKOUT_DISABLE_PATHSPEC_MATCH
-	// option will fail to peel and walk subtrees if they don't show up elswhere.
-	// cf. src/checkout.c: checkout_action_wd_only().  So we need to make sure that the
-	// parent directories show up only if necessary.  I.e., only if they were on one side
-	// of the diff, but not both.
-	PathSet parentDirectories;
-	for (const auto& file : disjointFiles)
-	{
-		std::string path = file;
-		for (int separatorPos = path.rfind('/'); separatorPos != std::string::npos; separatorPos = path.rfind('/'))
-		{
-			bool found = false;
-			path = path.substr(0, separatorPos);
-			for (const auto& diffFile : files)
-			{
-				if (!diffFile.compare(0, path.size(), path) && !disjointFiles.count(diffFile))
-				{
-					found = true;
-					break;
-				}
-			}
-			if (!found)
-				parentDirectories.insert(path);
-		}
-	}
-	for (const auto& directory : parentDirectories)
-		files.insert(directory);
+	// Older libgit2 versions needed the parent directories of files which are only on one side of the
+	// diff, too, for checking out with GIT_CHECKOUT_DISABLE_PATHSPEC_MATCH. libgit2 1.9 doesn't.
 
-	return files;
+	return true;
 }
 
 int GitTree::addTreeEntryToMap_(const char* root, const git_tree_entry* entry, void* payload)
 {
 	TreeEntryMap* map = (TreeEntryMap*) payload;
 
-	if (git_tree_entry_type(entry) == GIT_OBJ_TREE)
+	if (git_tree_entry_type(entry) == GIT_OBJECT_TREE)
 		return 0;
 
 	std::string path(root);
@@ -250,8 +244,9 @@ int GitTree::addTreeEntryToMap_(const char* root, const git_tree_entry* entry, v
 		path += "/";
 	path += git_tree_entry_name(entry);
 
-	git_tree_entry* dupEntry;
-	git_tree_entry_dup(&dupEntry, entry);
+	git_tree_entry* dupEntry = NULL;
+	if (git_tree_entry_dup(&dupEntry, entry) != 0)
+		return -1;
 
 	(*map)[path] = dupEntry;
 	return 0;
@@ -259,44 +254,53 @@ int GitTree::addTreeEntryToMap_(const char* root, const git_tree_entry* entry, v
 
 int GitTree::resetIndexToTreeEntry(git_index* index, const char* filename) const
 {
+	// Without a tree (HEAD is unborn), resetting a path means removing it from the index.
+	if (tree_ == NULL)
+		return git_index_remove_bypath(index, filename);
+
 	// First, see if the file exists in the tree.  If not, remove it from the index
-	git_tree_entry* treeEntry;
+	git_tree_entry* treeEntry = NULL;
 	int result = git_tree_entry_bypath(&treeEntry, tree_, filename);
 	if (result == GIT_ENOTFOUND)
+	{
+		git_error_clear();
 		return git_index_remove_bypath(index, filename);
+	}
 	else if (result != 0)
 		return result;
 
-	// Get a copy of the old index entry if we can find it.  There are several fields which aren't
-	// obvious how to fill, so let's copy them from the old one.  Might be some stuff to fix here.
+	// A directory in the tree can't be an index entry. Its files are reset separately (they are candidates, too,
+	// because they differ between HEAD and the index).
+	if (git_tree_entry_type(treeEntry) == GIT_OBJECT_TREE)
+	{
+		git_tree_entry_free(treeEntry);
+		return git_index_remove_bypath(index, filename);
+	}
+
+	// Leave the stat data zero, so that the working tree file is rehashed when it's compared with the entry.
 	git_index_entry newIndexEntry;
-	const git_index_entry* oldIndexEntry = git_index_get_bypath(index, filename, GIT_INDEX_STAGE_ANY);
-	if (oldIndexEntry)
-	{
-		memcpy(&newIndexEntry, oldIndexEntry, sizeof(newIndexEntry));
-	}
+	memset((void*)&newIndexEntry, 0, sizeof(newIndexEntry));
+	newIndexEntry.path = filename;
+	if (strlen(filename) > GIT_INDEX_ENTRY_NAMEMASK)
+		newIndexEntry.flags = GIT_INDEX_ENTRY_NAMEMASK;
 	else
-	{
-		memset((void*)&newIndexEntry, 0, sizeof(newIndexEntry));
-		newIndexEntry.path = filename;
-		if (strlen(filename) > GIT_IDXENTRY_NAMEMASK)
-			newIndexEntry.flags = GIT_IDXENTRY_NAMEMASK;
-		else
-			newIndexEntry.flags |= (GIT_IDXENTRY_NAMEMASK & strlen(filename));
-	}
+		newIndexEntry.flags |= (uint16_t) (GIT_INDEX_ENTRY_NAMEMASK & strlen(filename));
 
-	git_blob* blob;
-	git_blob_lookup(&blob, repo_.repo(), git_tree_entry_id(treeEntry));
-
-	// Copy to relevant fields of index entry from tree, blob info
+	// Copy to relevant fields of index entry from tree
 	newIndexEntry.mode = git_tree_entry_filemode_raw(treeEntry);
 	git_oid_cpy(&newIndexEntry.id, git_tree_entry_id(treeEntry));
-	newIndexEntry.file_size = git_blob_rawsize(blob);
-	GIT_IDXENTRY_STAGE_SET(&newIndexEntry, 0);
+	GIT_INDEX_ENTRY_STAGE_SET(&newIndexEntry, 0);
 
-	result = git_index_add(index, &newIndexEntry);
+	// git_index_add() only replaces the stage 0 entry, so remove the entries of a conflict first.
+	result = git_index_conflict_remove(index, filename);
+	if (result == GIT_ENOTFOUND)
+	{
+		git_error_clear();
+		result = 0;
+	}
+	if (result == 0)
+		result = git_index_add(index, &newIndexEntry);
 
-	git_blob_free(blob);
 	git_tree_entry_free(treeEntry);
 
 	return result;

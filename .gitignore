@@ -3,3 +3,4 @@ LibraryResources
 .project
 *.sublime-workspace
 .tags*
+build/

@@ -5,9 +5,9 @@
 #include "MLHelper.h"
 
 MLExpr::MLExpr(MLINK lnk)
-	: str_(NULL)
+	: loopbackLink_(NULL)
+	, str_(NULL)
 	, len_(0)
-	, loopbackLink_(NULL)
 {
 	int err;
 	if (lnk)
@@ -26,13 +26,13 @@ MLExpr::MLExpr(MLEnvironment mle, ConstructType type, const char* str)
 	switch(type)
 	{
 		case eConstructEmptyFunction:
-			MLPutFunction(loopbackLink_, str, 0);
+			MLPutFunction(loopbackLink_, MLQualifiedSymbolName(str), 0);
 			break;
 		case eConstructSymbol:
-			MLPutSymbol(loopbackLink_, str);
+			MLPutSymbol(loopbackLink_, MLQualifiedSymbolName(str));
 			break;
 		case eConstructString:
-			MLPutUTF8String(loopbackLink_, (const unsigned char*)str, (int)strlen(str));
+			MLPutGitString(loopbackLink_, str);
 			break;
 		default:
 			MLClose(loopbackLink_);
@@ -42,8 +42,8 @@ MLExpr::MLExpr(MLEnvironment mle, ConstructType type, const char* str)
 }
 
 MLExpr::MLExpr(const MLExpr& expr)
-	: str_(NULL)
-	, loopbackLink_(NULL)
+	: loopbackLink_(NULL)
+	, str_(NULL)
 	, len_(0)
 {
 	int err;
@@ -55,8 +55,8 @@ MLExpr::MLExpr(const MLExpr& expr)
 }
 
 MLExpr::MLExpr(MLExpr&& expr)
-	: str_(expr.str_)
-	, loopbackLink_(expr.loopbackLink_)
+	: loopbackLink_(expr.loopbackLink_)
+	, str_(expr.str_)
 	, len_(expr.len_)
 {
 	expr.str_ = NULL;
@@ -66,6 +66,8 @@ MLExpr::MLExpr(MLExpr&& expr)
 
 MLExpr& MLExpr::operator=(const MLExpr& expr)
 {
+	if (this == &expr)
+		return *this;
 	if (str_)
 		MLReleaseUTF8String(loopbackLink_, (const unsigned char*)str_, len_);
 	if (loopbackLink_)
@@ -87,20 +89,42 @@ MLExpr& MLExpr::operator=(const MLExpr& expr)
 
 MLExpr& MLExpr::operator=(MLExpr&& expr)
 {
+	if (this == &expr)
+		return *this;
+	// e = e.part(i) is common, so the link and the string this held must be released here.
+	release_();
 	str_ = expr.str_;						expr.str_ = NULL;
 	loopbackLink_ = expr.loopbackLink_;		expr.loopbackLink_ = NULL;
 	len_ = expr.len_;						expr.len_ = 0;
 	return *this;
 }
 
+void MLExpr::release_()
+{
+	if (str_)
+		MLReleaseUTF8String(loopbackLink_, (const unsigned char*)str_, len_);
+	if (loopbackLink_)
+		MLClose(loopbackLink_);
+	str_ = NULL;
+	len_ = 0;
+	loopbackLink_ = NULL;
+}
+
 MLINK MLExpr::initializeLink(MLEnvironment env)
 {
 	int err;
+	release_();
 	return (loopbackLink_ = MLLoopbackOpen(env, &err));
 }
 
 void MLExpr::putToLink(MLINK lnk) const
 {
+	if (loopbackLink_ == NULL)
+	{
+		// Put something, so that the caller's argument count stays right.
+		MLPutSymbol(lnk, "$Failed");
+		return;
+	}
 	MLAutoMark mark(loopbackLink_, true);
 	MLTransferExpression(lnk, loopbackLink_);
 }
@@ -108,6 +132,8 @@ void MLExpr::putToLink(MLINK lnk) const
 MLINK MLExpr::putToLoopbackLink() const
 {
 	int err;
+	if (loopbackLink_ == NULL)
+		return NULL;
 	MLINK loopback = MLLoopbackOpen(MLLinkEnvironment(loopbackLink_), &err);
 	MLAutoMark mark(loopbackLink_, true);
 	MLTransferExpression(loopback, loopbackLink_);
@@ -144,7 +170,7 @@ bool MLExpr::testString(const char* str) const
 	if (MLGetNext(loopbackLink_) == MLTKSTR)
 	{
 		MLString linkStr(loopbackLink_);
-		return (strcmp(linkStr, str) == 0);
+		return (linkStr.str() != NULL && str != NULL && strcmp(linkStr, str) == 0);
 	}
 	return false;
 }
@@ -156,8 +182,9 @@ bool MLExpr::testSymbol(const char* sym) const
 	MLAutoMark mark(loopbackLink_, true);
 	if (MLGetNext(loopbackLink_) == MLTKSYM)
 	{
+		// The kernel writes GitLink`GitObject rather than GitObject if GitLink` isn't on $ContextPath.
 		MLString linkStr(loopbackLink_);
-		return (strcmp(linkStr, sym) == 0);
+		return MLSymbolNameMatchQ(linkStr, sym);
 	}
 	return false;
 }
@@ -176,20 +203,23 @@ bool MLExpr::testHead(const char* sym) const
 
 MLExpr MLExpr::part(int i) const
 {
-	int argCount;
+	if (loopbackLink_ == NULL || i < 0)
+		return MLExpr();
+	int argCount = 0;
 	MLAutoMark mark(loopbackLink_, true);
-	MLGetNext(loopbackLink_);
-	MLGetArgCount(loopbackLink_, &argCount);
+	if (MLGetNext(loopbackLink_) != MLTKFUNC || !MLGetArgCount(loopbackLink_, &argCount) || i > argCount)
+		return MLExpr();
 
+	// skip the head and the arguments before the i-th
 	for (int index = 0; index < i; index++)
-	{
-		MLExpr drainExpr(loopbackLink_);
-	}
+		MLTransferExpression(NULL, loopbackLink_);
 	return MLExpr(loopbackLink_);
 }
 
 int MLExpr::asInt() const
 {
+	if (loopbackLink_ == NULL)
+		return 0;
 	MLAutoMark mark(loopbackLink_, true);
 	int i;
 	return (MLGetInteger(loopbackLink_, &i) == 0) ? 0 : i;
@@ -197,6 +227,8 @@ int MLExpr::asInt() const
 
 mint MLExpr::asMint() const
 {
+	if (loopbackLink_ == NULL)
+		return 0;
 	MLAutoMark mark(loopbackLink_, true);
 	mint i;
 	return (MLGetMint(loopbackLink_, &i) == 0) ? 0 : i;
@@ -204,6 +236,8 @@ mint MLExpr::asMint() const
 
 double MLExpr::asDouble() const
 {
+	if (loopbackLink_ == NULL)
+		return 0.;
 	MLAutoMark mark(loopbackLink_, true);
 	double d;
 	return (MLGetDouble(loopbackLink_, &d) == 0) ? 0. : d;
@@ -212,10 +246,14 @@ double MLExpr::asDouble() const
 const char* MLExpr::asString() const
 {
 	int unused;
-	if (!str_)
+	if (!str_ && loopbackLink_ != NULL)
 	{
 		MLAutoMark mark(loopbackLink_, true);
-		MLGetUTF8String(loopbackLink_, (const unsigned char**) &str_, &len_, &unused);
+		if (!MLGetUTF8String(loopbackLink_, (const unsigned char**) &str_, &len_, &unused))
+		{
+			str_ = NULL;
+			len_ = 0;
+		}
 	}
 	return str_;
 }
@@ -223,16 +261,21 @@ const char* MLExpr::asString() const
 const git_oid* MLExpr::asOid() const
 {
 	static git_oid oid;
-	const char* str;
 	if (!str_ && isString())
 		asString();
 	if (!str_ && testHead("GitObject") && part(1).isString())
 	{
+		// testHead accepted the head (which may be GitObject or GitLink`GitObject), so skip it and read the SHA
 		MLAutoMark mark(loopbackLink_, true);
 		int argCount;
 		int unused;
-		MLTestHead(loopbackLink_, "GitObject", &argCount);
-		MLGetUTF8String(loopbackLink_, (const unsigned char**) &str_, &len_, &unused);
+		if (MLGetNext(loopbackLink_) == MLTKFUNC && MLGetArgCount(loopbackLink_, &argCount) &&
+			MLTransferExpression(NULL, loopbackLink_) &&
+			!MLGetUTF8String(loopbackLink_, (const unsigned char**) &str_, &len_, &unused))
+		{
+			str_ = NULL;
+			len_ = 0;
+		}
 	}
 	return (str_ != NULL && git_oid_fromstr(&oid, str_) == 0) ? &oid : NULL;
 }
@@ -242,9 +285,9 @@ int MLExpr::length() const
 	if (loopbackLink_ == NULL)
 		return 0;
 	MLAutoMark mark(loopbackLink_, true);
-	int len;
-	MLGetNext(loopbackLink_);
-	MLGetArgCount(loopbackLink_, &len);
+	int len = 0;
+	if (MLGetNext(loopbackLink_) != MLTKFUNC || !MLGetArgCount(loopbackLink_, &len))
+		return 0;
 	return len;
 }
 
@@ -296,8 +339,14 @@ bool MLExpr::contains(const char* str) const
 		return testSymbol(str);
 	if (isFunction())
 	{
-		for (int i = 1; i <= length(); i++)
-			if (part(i).contains(str))
+		// read the arguments in one pass rather than with part(i), which skips the i-1 before it
+		MLAutoMark mark(loopbackLink_, true);
+		int argCount = 0;
+		if (MLGetNext(loopbackLink_) != MLTKFUNC || !MLGetArgCount(loopbackLink_, &argCount))
+			return false;
+		MLTransferExpression(NULL, loopbackLink_); // the head
+		for (int i = 1; i <= argCount; i++)
+			if (MLExpr(loopbackLink_).contains(str))
 				return true;
 	}
 	return false;
@@ -307,12 +356,17 @@ MLExpr MLExpr::lookupKey(const char* str) const
 {
 	if (!testHead("Association"))
 		return MLExpr(NULL);
-	for (int i = 1; i <= length(); i++)
+	// read the rules in one pass rather than with part(i), which skips the i-1 before it
+	MLAutoMark mark(loopbackLink_, true);
+	int argCount = 0;
+	if (MLGetNext(loopbackLink_) != MLTKFUNC || !MLGetArgCount(loopbackLink_, &argCount))
+		return MLExpr(NULL);
+	MLTransferExpression(NULL, loopbackLink_); // the head
+	for (int i = 1; i <= argCount; i++)
 	{
-		if (!part(i).isRule())
-			continue;
-		if (part(i).part(1).testString(str))
-			return part(i).part(2);
+		MLExpr rule(loopbackLink_);
+		if (rule.isRule() && rule.part(1).testString(str))
+			return rule.part(2);
 	}
 	return MLExpr(NULL);
 }

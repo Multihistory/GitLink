@@ -9,12 +9,14 @@
 #include "mathlink.h"
 #include "WolframLibrary.h"
 #include "git2.h"
+#include "git2/sys/errors.h"
 #include "RepoInterface.h"
 #include "CommitInterface.h"
 #include "GitLinkRepository.h"
 #include "GitLinkCommit.h"
 #include "GitLinkCommitRange.h"
 #include "GitTree.h"
+#include "MergeFactory.h"
 #include "Message.h"
 #include "Signature.h"
 
@@ -58,6 +60,10 @@ EXTERN_C DLLEXPORT int GitCommitProperties(WolframLibraryData libData, MLINK lnk
 	return LIBRARY_NO_ERROR;
 }
 
+/// GitCommit[repo, message, tree, parents, author, committer, onHead] creates a commit. onHead says whether the
+/// commit is to go on HEAD (GitCommit in GitLink.wl moves HEAD, or its branch, to it): only then does it conclude a
+/// merge in progress, and get the merged heads (MERGE_HEAD) as parents. It doesn't end the merge, cherry-pick or
+/// revert in progress, which only HEAD's move to the commit does (see GitCleanupOperationState).
 EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 {
 	long argCount;
@@ -66,13 +72,29 @@ EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 	MLString message(lnk);
 	GitTree tree(lnk);
 	MLExpr parentsExpr(lnk);
-	Signature author(repo, lnk);
-	Signature committer(repo, lnk);
-	git_oid treeSHA;
+	MLExpr authorExpr(lnk);
+	MLExpr committerExpr(lnk);
+	MLExpr onHeadExpr(lnk);
 
 	if (!repo.isValid())
 	{
 		repo.mlHandleError(libData, "GitCommit");
+		MLPutSymbol(lnk, "$Failed");
+		return LIBRARY_NO_ERROR;
+	}
+
+	// Automatic signatures are the default identity of the repo. A signature given explicitly must be
+	// valid: it is not replaced by the default identity.
+	Signature author(repo, authorExpr);
+	Signature committer(repo, committerExpr);
+	const char* badSignatureOption = NULL;
+	if (!author.isValid() && !Signature::isDefaultSpec(authorExpr))
+		badSignatureOption = "AuthorSignature";
+	else if (!committer.isValid() && !Signature::isDefaultSpec(committerExpr))
+		badSignatureOption = "CommitterSignature";
+	if (badSignatureOption)
+	{
+		MLHandleError(libData, "GitCommit", Message::BadSignature, badSignatureOption);
 		MLPutSymbol(lnk, "$Failed");
 		return LIBRARY_NO_ERROR;
 	}
@@ -85,12 +107,37 @@ EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 	}
 	else
 	{
+		if (onHeadExpr.testSymbol("True"))
+			MergeFactory::addMergeHeads(repo, parents);
 		GitLinkCommit commit(repo, tree, parents, author, committer, message);
 		if (!commit.isValid())
 			commit.mlHandleError(libData, "GitCommit");
 		commit.write(lnk);
 	}
 
+	return LIBRARY_NO_ERROR;
+}
+
+/// Removes the files that record a merge, cherry-pick or revert in progress (MERGE_HEAD, CHERRY_PICK_HEAD,
+/// MERGE_MSG, ...), as git commit does when its commit concludes it. GitCommit in GitLink.wl calls it once it has
+/// moved HEAD's branch to such a commit; when it moves HEAD itself, GitLinkRepository::setHead removes them. They
+/// stay if the commit doesn't go on HEAD, so that, e.g., git cherry-pick --continue still works.
+EXTERN_C DLLEXPORT int GitCleanupOperationState(WolframLibraryData libData, MLINK lnk)
+{
+	long argCount;
+	MLCheckFunction(lnk, "List", &argCount);
+	GitLinkRepository repo(lnk);
+
+	if (!repo.isValid())
+	{
+		repo.mlHandleError(libData, "GitCommit");
+		MLPutSymbol(lnk, "$Failed");
+	}
+	else
+	{
+		repo.cleanupOperationState();
+		MLPutSymbol(lnk, "Null");
+	}
 	return LIBRARY_NO_ERROR;
 }
 
@@ -131,11 +178,17 @@ EXTERN_C DLLEXPORT int GitMergeBase(WolframLibraryData libData, MLINK lnk)
 	}
 
 	std::vector<git_oid> oidArray(commits.size());
-	for (int i = 0; i < commits.size(); i++)
+	for (size_t i = 0; i < commits.size(); i++)
 		git_oid_cpy(&oidArray[i], commits[i].oid());
 
+	// A common ancestor of all of the commits. (git_merge_base_many finds one of the first commit and a merge of
+	// the others, as git merge-base A B C does, which needn't be an ancestor of all of them.) For two commits,
+	// they're the same.
 	git_oid result;
-	if (git_merge_base_many(&result, repo.repo(), commits.size(), oidArray.data()) == 0)
+	int err = (commits.size() > 2) ?
+		git_merge_base_octopus(&result, repo.repo(), commits.size(), oidArray.data()) :
+		git_merge_base_many(&result, repo.repo(), commits.size(), oidArray.data());
+	if (err == 0)
 		GitLinkCommit(repo, &result).write(lnk);
 	else
 		MLPutSymbol(lnk, "None");
@@ -159,6 +212,7 @@ EXTERN_C DLLEXPORT int GitAheadBehind(WolframLibraryData libData, MLINK lnk)
 
 	const char* error = NULL;
 	const char* param = NULL;
+	git_error_clear();
 	if (!repo.isValid())
 		error = Message::BadRepo;
 	else if (!commit1.isValid() || !commit2.isValid())
@@ -166,7 +220,7 @@ EXTERN_C DLLEXPORT int GitAheadBehind(WolframLibraryData libData, MLINK lnk)
 	else if (git_graph_ahead_behind(&ahead, &behind, repo.repo(), commit1.oid(), commit2.oid()) != 0)
 	{
 		error = Message::GitOperationFailed;
-		param = giterr_last() ? giterr_last()->message : NULL;
+		param = git_error_last()->message;
 	}
 
 	if (error)
@@ -177,8 +231,8 @@ EXTERN_C DLLEXPORT int GitAheadBehind(WolframLibraryData libData, MLINK lnk)
 	else
 	{
 		MLPutFunction(lnk, "List", 2);
-		MLPutInteger(lnk, ahead);
-		MLPutInteger(lnk, behind);
+		MLPutInteger64(lnk, (mlint64) ahead);
+		MLPutInteger64(lnk, (mlint64) behind);
 	}
 
 	return LIBRARY_NO_ERROR;

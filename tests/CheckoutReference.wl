@@ -1,7 +1,9 @@
 (* ::Package:: *)
 
+BeginTestSection["CheckoutReference"]
+
 Needs["GitLink`"];
-$TestRepos = FileNameJoin[{NotebookDirectory[], "repos"}];
+$TestRepos = FileNameJoin[{If[StringQ[$GitLinkTestDirectory], $GitLinkTestDirectory, NotebookDirectory[]], "repos"}];
 $RepoDirectory = FileNameJoin[{$TemporaryDirectory, "CheckoutReferenceRepo"}];
 Quiet[DeleteDirectory[$RepoDirectory, DeleteContents->True]];
 $Repo = GitClone[FileNameJoin[{$TestRepos, "testrepo", ".gitted"}], $RepoDirectory];
@@ -72,6 +74,24 @@ VerificationTest[
 ]
 
 
+(* ::Subsubsection:: *)
+(*Checking out HEAD doesn't try to create a branch HEAD tracking origin/HEAD, which clones have*)
+
+
+VerificationTest[
+	{
+		MemberQ[$Repo["RemoteBranches"], "origin/HEAD"]
+		, GitCheckoutReference[$Repo, "HEAD"] === ToGitObject[$Repo, "master"]
+		, GitCheckoutReference[$Repo, "HEAD", "Force"->True] === ToGitObject[$Repo, "master"]
+		, $Repo["LocalBranches"]
+	},
+	{True, True, True, {"master", "test_branch"}},
+	{},
+	TestID -> "CheckoutReference-HEAD"
+]
+
+
+ResetDirectory[];
 GitClose[$Repo];
 DeleteDirectory[$RepoDirectory, DeleteContents->True];
 

@@ -27,7 +27,7 @@ GitLinkCommit::GitLinkCommit(const GitLinkRepository& repo, const MLExpr& expr)
 	, notSpec_(false)
 {
 	MLExpr currentExpr = expr;
-	memset(oid_.id, 0, GIT_OID_RAWSZ);
+	memset(oid_.id, 0, GIT_OID_SHA1_SIZE);
 	while (currentExpr.testHead("Except") && currentExpr.length() == 1)
 	{
 		notSpec_ = !notSpec_;
@@ -44,20 +44,20 @@ GitLinkCommit::GitLinkCommit(const GitLinkRepository& repo, const MLExpr& expr)
 			git_oid_cpy(&oid_, git_object_id(obj));
 			switch (git_object_type(obj))
 			{
-				case GIT_OBJ_TAG:
+				case GIT_OBJECT_TAG:
 				{
 					git_object* peeledObj;
 					git_object_dup((git_object**) &tag_, obj);
 					if (!git_tag_peel(&peeledObj, tag_))
 					{
-						valid_ = (git_object_type(peeledObj) == GIT_OBJ_COMMIT);
+						valid_ = (git_object_type(peeledObj) == GIT_OBJECT_COMMIT);
 						git_oid_cpy(&oid_, git_object_id(peeledObj));
 						git_object_free(peeledObj);
 					}
 					break;
 				}
 
-				case GIT_OBJ_COMMIT:	valid_ = true;	break;
+				case GIT_OBJECT_COMMIT:	valid_ = true;	break;
 				default:								break;
 			}
 			git_object_free(obj);
@@ -65,7 +65,7 @@ GitLinkCommit::GitLinkCommit(const GitLinkRepository& repo, const MLExpr& expr)
 	}
 
 	if (!valid_)
-		errCode_ = repo.isValid() ? Message::BadCommitish : Message::BadRepo;
+		setError(repo.isValid() ? Message::BadCommitish : Message::BadRepo);
 }
 
 GitLinkCommit::GitLinkCommit(const GitLinkRepository& repo, const char* refName)
@@ -74,33 +74,33 @@ GitLinkCommit::GitLinkCommit(const GitLinkRepository& repo, const char* refName)
 	, notSpec_(false)
 {
 	git_object* obj;
-	memset(oid_.id, 0, GIT_OID_RAWSZ);
+	memset(oid_.id, 0, GIT_OID_SHA1_SIZE);
 	if (repo.isValid() && git_revparse_single(&obj, repo.repo(), refName) == 0)
 	{
 		git_oid_cpy(&oid_, git_object_id(obj));
 		switch (git_object_type(obj))
 		{
-			case GIT_OBJ_TAG:
+			case GIT_OBJECT_TAG:
 			{
 				git_object* peeledObj;
 				git_object_dup((git_object**) &tag_, obj);
 				if (!git_tag_peel(&peeledObj, tag_))
 				{
-					valid_ = (git_object_type(peeledObj) == GIT_OBJ_COMMIT);
+					valid_ = (git_object_type(peeledObj) == GIT_OBJECT_COMMIT);
 					git_oid_cpy(&oid_, git_object_id(peeledObj));
 					git_object_free(peeledObj);
 				}
 				break;
 			}
 
-			case GIT_OBJ_COMMIT:	valid_ = true;	break;
+			case GIT_OBJECT_COMMIT:	valid_ = true;	break;
 			default:								break;
 		}
 		git_object_free(obj);
 	}
 
 	if (!valid_)
-		errCode_ = repo.isValid() ? Message::BadCommitish : Message::BadRepo;
+		setError(repo.isValid() ? Message::BadCommitish : Message::BadRepo);
 }
 
 GitLinkCommit::GitLinkCommit(const GitLinkRepository& repo, const git_oid* oid)
@@ -118,38 +118,38 @@ GitLinkCommit::GitLinkCommit(const GitLinkRepository& repo, const GitTree& tree,
 	, valid_(false)
 	, notSpec_(false)
 {
-	memset(oid_.id, 0, GIT_OID_RAWSZ);
+	memset(oid_.id, 0, GIT_OID_SHA1_SIZE);
 	if (committer == NULL)
 		committer = repo.committer();
 	if (author == NULL)
 		author = committer;
 
 	if (!repo.isValid())
-		errCode_ = Message::BadRepo;
+		setError(Message::BadRepo);
 	else if (!tree.isValid())
-		errCode_ = Message::NoTree;
+		setError(Message::NoTree);
 	else if (!message)
-		errCode_ = Message::NoMessage;
+		setError(Message::NoMessage);
 	else if (committer == NULL)
-		errCode_ = Message::NoDefaultUserName;
+		setError(Message::NoDefaultUserName);
 	else if (!parents.isValid())
-		errCode_ = Message::NoParent;
+		setError(Message::NoParent);
 	else
 	{
 		if (!git_commit_create(&oid_, repo.repo(), NULL, author, committer,
 								NULL, message, tree, parents.size(), parents.commits()))
 			valid_ = true;
 		else
-			errCode_ = Message::GitCommitError;
+			setError(Message::GitCommitError);
 	}
 }
 
 GitLinkCommit::GitLinkCommit(const GitLinkCommit& commit)
-	: repo_(commit.repo_)
+	: GitLinkSuperClass(commit)
+	, repo_(commit.repo_)
 	, valid_(commit.valid_)
 	, notSpec_(commit.notSpec_)
 {
-	errCode_ = commit.errCode_;
 	git_oid_cpy(&oid_, &commit.oid_);
 }
 
@@ -207,7 +207,7 @@ void GitLinkCommit::writeProperties(MLINK lnk)
 
 	helper.putRule("Parents");
 	helper.beginList();
-	for (int i = 0; i < git_commit_parentcount(theCommit); i++)
+	for (unsigned int i = 0; i < git_commit_parentcount(theCommit); i++)
 		helper.putGitObject(*git_commit_parent_id(theCommit, i), repo_);
 	helper.endList();
 
@@ -226,7 +226,6 @@ void GitLinkCommit::writeProperties(MLINK lnk)
 
 void GitLinkCommit::write(MLINK lnk) const
 {
-	char buf[GIT_OID_HEXSZ + 1];
 	if (valid_)
 	{
 		MLHelper helper(lnk);
@@ -238,10 +237,10 @@ void GitLinkCommit::write(MLINK lnk) const
 
 void GitLinkCommit::writeSHA(MLINK lnk) const
 {
-	char buf[GIT_OID_HEXSZ + 1];
+	char buf[GIT_OID_SHA1_HEXSIZE + 1];
 	if (valid_)
 	{
-		git_oid_tostr(buf, GIT_OID_HEXSZ + 1, &oid_);
+		git_oid_tostr(buf, GIT_OID_SHA1_HEXSIZE + 1, &oid_);
 		MLPutString(lnk, buf);
 	}
 	else
@@ -268,30 +267,27 @@ bool GitLinkCommit::createBranch(const char* branchName, bool force)
 	if (!isValid())
 		return false;
 
-	errCode_ = errCodeParam_ = NULL;
+	clearError();
 	git_reference* ref;
 
 	const git_signature* committer = repo_.committer();
 	if (committer == NULL)
 	{
-		errCode_ = Message::NoDefaultUserName;
+		setError(Message::NoDefaultUserName);
 		return false;
 	}
 	int err = git_branch_create(&ref, repo_.repo(), branchName, commit(), force);
 	if (err == GIT_EINVALIDSPEC)
 	{
-		errCode_ = Message::InvalidSpec;
-		errCodeParam_ = strdup(branchName);
+		setError(Message::InvalidSpec, branchName);
 	}
 	else if (err == GIT_EEXISTS)
 	{
-		errCode_ = Message::RefExists;
-		errCodeParam_ = strdup(branchName);
+		setError(Message::RefExists, branchName);
 	}
 	else if (err != 0)
 	{
-		errCode_ = Message::BranchNotCreated;
-		errCodeParam_ = strdup(giterr_last()->message);
+		setError(Message::BranchNotCreated, git_error_last()->message);
 	}
 
 	if (!err)
@@ -353,7 +349,7 @@ GitLinkCommitDeque::GitLinkCommitDeque(const GitLinkRepository& repo, MLExpr exp
 		isValid_ = isValid_ && c.isValid();
 	}
 	if (!isValid_)
-		errCode_ = Message::BadCommitish;
+		setError(Message::BadCommitish);
 }
 
 GitLinkCommitDeque& GitLinkCommitDeque::operator=(const GitLinkCommitDeque& theDeque)
@@ -362,15 +358,15 @@ GitLinkCommitDeque& GitLinkCommitDeque::operator=(const GitLinkCommitDeque& theD
 	for (const GitLinkCommit& c : theDeque)
 		push_back(c);
 	isValid_ = theDeque.isValid_;
+	propagateError(theDeque);
 	return *this;
 }
 
 const git_commit** GitLinkCommitDeque::commits() const
 {
-	if (commits_.empty())
-	{
-		for (const GitLinkCommit& c : *this)
-			commits_.push_back(const_cast<GitLinkCommit&>(c).commit());
-	}
-	return &commits_[0];
+	// rebuilt on every call, so that it reflects changes to the deque
+	commits_.clear();
+	for (const GitLinkCommit& c : *this)
+		commits_.push_back(const_cast<GitLinkCommit&>(c).commit());
+	return commits_.data(); // &commits_[0] is undefined for root commits, which have no parents
 }

@@ -40,4 +40,25 @@ VerificationTest[
 ]
 
 
+(* ~name with no such user can't be expanded; GitInit used to create a repo in a directory named "$Failed". *)
+VerificationTest[
+	Module[{directory = CreateDirectory[], result},
+		SetDirectory[directory];
+		result = {GitInit["~gitlinknosuchuser/repo"], FileNames[All, directory]};
+		ResetDirectory[];
+		DeleteDirectory[directory, DeleteContents -> True];
+		result
+	]
+	,
+	{$Failed, {}}
+	,
+	{General::unuser}
+	,
+	TestID -> "Init-UnknownUserHome"
+]
+
+
+Quiet[DeleteDirectory[$RepoRootDirectory, DeleteContents->True]];
+
+
 EndTestSection[]

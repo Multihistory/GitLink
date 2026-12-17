@@ -1,0 +1,281 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The Wolfram Engine to take the LibraryLink and MathLink headers from (the libraries also load in older versions).
+  WOLFRAM_SDK_VERSION: "15.0"
+  # Images are pinned by digest, so that a changed image can't silently change the build.
+  MANYLINUX_IMAGE: quay.io/pypa/manylinux2014_x86_64:2026.12.11-1@sha256:87d00d62fe5a878c2ac82a1b6dd025b930ff665db6204298eff11f5d13cd0c35
+  # The image scripts/get-wolfram-sdk.sh takes the Linux headers from: that of WOLFRAM_SDK_VERSION, the same as the
+  # 15.0 test image below. Change it with WOLFRAM_SDK_VERSION (the script fails if their versions differ).
+  WOLFRAM_SDK_IMAGE: wolframresearch/wolframengine:15.0@sha256:3ac08d6aaa33e6dccdda38d14cf8a7e5c22cc84d037a1a7562900914a487ef65
+
+jobs:
+  build:
+    name: Build ${{ matrix.system-id }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The ARM64 library is cross-compiled on an Intel Mac, because jobs for GitHub's macOS arm64 runners were
+          # often cancelled with no runner to take them. (CI doesn't run the macOS libraries, so nothing is lost. If the
+          # Intel runners go away, build both on macos-15, which cross-compiles the x86-64 library just as well.)
+          - system-id: MacOSX-ARM64
+            runner: macos-15-intel
+          - system-id: MacOSX-x86-64
+            runner: macos-15-intel
+          - system-id: Linux-x86-64
+            runner: ubuntu-24.04
+          - system-id: Windows-x86-64
+            runner: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+
+      # The caches are saved right after they're built, so that a later failing step doesn't throw them away.
+      - name: Restore dependencies
+        id: deps-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: build/deps/${{ matrix.system-id }}
+          # The Linux libraries depend on the image they're built in.
+          key: deps-${{ matrix.system-id }}-${{ matrix.runner }}-${{ matrix.system-id == 'Linux-x86-64' && env.MANYLINUX_IMAGE || 'native' }}-${{ hashFiles('scripts/build-deps.sh', 'scripts/check-headers.sh') }}
+
+      - name: Build dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          if [[ "${{ matrix.system-id }}" == Linux-x86-64 ]]; then
+            # Build in a manylinux container, so that the library works with glibc 2.17 and later, which covers the
+            # systems Wolfram 12.1-15 run on (e.g. the Ubuntu 18.04 of the wolframengine:12.3.0 image).
+            # The container runs as root, so give the files it creates back to the runner's user.
+            docker run --rm -v "${PWD}:/work" -w /work "${MANYLINUX_IMAGE}" bash -c \
+              "yum install -y -q perl-IPC-Cmd perl-Time-Piece >/dev/null && scripts/build-deps.sh Linux-x86-64;
+              status=\$?; chown -R $(id -u):$(id -g) build; exit \$status"
+          else
+            scripts/build-deps.sh "${{ matrix.system-id }}"
+          fi
+
+      - name: Save dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: build/deps/${{ matrix.system-id }}
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
+      - name: Restore Wolfram SDK
+        id: sdk-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: build/wolfram-sdk/${{ matrix.system-id }}
+          key: wolfram-sdk-${{ matrix.system-id }}-${{ env.WOLFRAM_SDK_VERSION }}-${{ matrix.system-id == 'Linux-x86-64' && env.WOLFRAM_SDK_IMAGE || 'download' }}-${{ hashFiles('scripts/get-wolfram-sdk.sh') }}
+
+      - name: Get Wolfram SDK
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        run: scripts/get-wolfram-sdk.sh "${{ matrix.system-id }}" "build/wolfram-sdk/${{ matrix.system-id }}" "${WOLFRAM_SDK_VERSION}"
+
+      - name: Save Wolfram SDK
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: build/wolfram-sdk/${{ matrix.system-id }}
+          key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
+
+      - name: Build GitLink
+        run: |
+          sdk="build/wolfram-sdk/${{ matrix.system-id }}"
+          case "${{ matrix.system-id }}" in
+          Linux-x86-64)
+            docker run --rm -v "${PWD}:/work" -w /work "${MANYLINUX_IMAGE}" bash -c "
+              cmake -S . -B build/Linux-x86-64 -DCMAKE_BUILD_TYPE=Release -DWOLFRAM_INSTALLATION=/work/${sdk} &&
+              cmake --build build/Linux-x86-64 --parallel;
+              status=\$?; chown -R $(id -u):$(id -g) build GitLink/LibraryResources; exit \$status"
+            ;;
+          MacOSX-*)
+            if [[ "${{ matrix.system-id }}" == MacOSX-ARM64 ]]; then arch=arm64; else arch=x86_64; fi
+            # As in scripts/build-deps.sh, keep Homebrew's headers and libraries out, and check that they were.
+            unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+            cmake -S . -B "build/${{ matrix.system-id }}" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES="${arch}" -DWOLFRAM_INSTALLATION="${PWD}/${sdk}"
+            cmake --build "build/${{ matrix.system-id }}" --parallel
+            scripts/check-headers.sh "build/${{ matrix.system-id }}"
+            ;;
+          Windows-x86-64)
+            cmake -S . -B "build/${{ matrix.system-id }}" -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release \
+              -DWOLFRAM_INSTALLATION="$(pwd -W)/${sdk}"
+            cmake --build "build/${{ matrix.system-id }}"
+            ;;
+          esac
+
+      - name: Check library
+        run: scripts/check-library.sh "${{ matrix.system-id }}"
+
+      # Makes sure check-library.sh still rejects deliberately bad libraries (it has the checks that can be tested so).
+      - name: Test check-library.sh
+        if: matrix.system-id == 'MacOSX-x86-64' || matrix.system-id == 'Linux-x86-64'
+        run: scripts/test-check-library.sh "${{ matrix.system-id }}"
+
+      # And that check-headers.sh finds Homebrew's headers, and only those, in the compiler's dependency files.
+      - name: Test check-headers.sh
+        if: matrix.system-id == 'MacOSX-x86-64'
+        run: scripts/test-check-headers.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: LibraryResources-${{ matrix.system-id }}
+          path: GitLink/LibraryResources/${{ matrix.system-id }}
+          if-no-files-found: error
+
+  paclet:
+    name: Pack paclet
+    needs: build
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: LibraryResources-*
+          path: build/artifacts
+
+      - name: Collect libraries
+        run: |
+          for directory in build/artifacts/LibraryResources-*; do
+            systemID="${directory##*/LibraryResources-}"
+            mkdir -p "GitLink/LibraryResources/${systemID}"
+            cp -R "${directory}/." "GitLink/LibraryResources/${systemID}/"
+          done
+          find GitLink/LibraryResources -type f -exec ls -l {} +
+
+      - name: Choose version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(date -u +%Y.%-m.%-d).${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "Paclet version: ${version}"
+
+      - name: Pack
+        run: scripts/pack-paclet.sh "${{ steps.version.outputs.version }}" build/paclet --require-all-platforms
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: paclet
+          path: build/paclet/*.paclet
+          if-no-files-found: error
+
+  test:
+    name: Test (Wolfram ${{ matrix.wolfram }}, Linux)
+    needs: paclet
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # (The same image as WOLFRAM_SDK_IMAGE, which the matrix can't refer to.)
+          - wolfram: "15.0"
+            image: wolframresearch/wolframengine:15.0@sha256:3ac08d6aaa33e6dccdda38d14cf8a7e5c22cc84d037a1a7562900914a487ef65
+          - wolfram: "12.3.0"
+            image: wolframresearch/wolframengine:12.3.0@sha256:55ce7644a52be4ff654a15959c186f421a64c48b3d11e62de054a42c23113255
+    steps:
+      - name: Check for activation keys
+        id: keys
+        env:
+          WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
+        run: |
+          if [ -n "${WOLFRAM_ACTIVATION_KEYS}" ]; then
+            # GitHub masks the whole secret, but not each key in it.
+            for key in ${WOLFRAM_ACTIVATION_KEYS}; do echo "::add-mask::${key}"; done
+            echo "available=true" >> "${GITHUB_OUTPUT}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            # Otherwise the release job would publish a paclet that no kernel has tested.
+            echo "::error::The WOLFRAM_ACTIVATION_KEYS secret is not set, and releases need the kernel tests."
+            exit 1
+          else
+            echo "::warning::The WOLFRAM_ACTIVATION_KEYS secret is not set, so the kernel tests are skipped."
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.keys.outputs.available == 'true'
+
+      - uses: actions/download-artifact@v8
+        if: steps.keys.outputs.available == 'true'
+        with:
+          name: paclet
+          path: build/paclet
+
+      - name: Test
+        if: steps.keys.outputs.available == 'true'
+        env:
+          WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
+        # The Wolfram Engine image runs with docker run rather than as the job's container, because the actions can't
+        # run in the older images (their glibc is too old for the actions' Node.js). The activation keys are passed by
+        # name, so they don't appear on the command line. The paclet is installed as GitLink.paclet, the name of the
+        # copy for releases/latest/download/GitLink.paclet.
+        run: |
+          cp build/paclet/GitLink-*.paclet build/GitLink.paclet
+          docker run --rm --user root -e WOLFRAM_ACTIVATION_KEYS -v "${PWD}:/work" -w /work --entrypoint /bin/bash \
+            "${{ matrix.image }}" \
+            -c "scripts/activate-wolfram-engine.sh && wolframscript -file scripts/test.wls build/GitLink.paclet"
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [paclet, test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: paclet
+          path: build/paclet
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.paclet.outputs.version }}
+        run: |
+          # Also attach the paclet as GitLink.paclet, so that .../releases/latest/download/GitLink.paclet is always the
+          # latest release.
+          cp "build/paclet/GitLink-${VERSION}.paclet" build/paclet/GitLink.paclet
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/GitLink-${VERSION}.paclet"
+          cat > notes.md <<EOF
+          Install with:
+
+          \`\`\`wl
+          PacletInstall["${url}"]
+          \`\`\`
+
+          Includes the libraries for MacOSX-ARM64, MacOSX-x86-64, Linux-x86-64 and Windows-x86-64.
+
+          See [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/CHANGELOG.md) for the changes.
+          EOF
+          gh release create "${GITHUB_REF_NAME}" "build/paclet/GitLink-${VERSION}.paclet" build/paclet/GitLink.paclet \
+            --repo "${GITHUB_REPOSITORY}" --title "GitLink ${VERSION}" --notes-file notes.md --verify-tag

@@ -1,7 +1,7 @@
 (* ::Package:: *)
 
 Needs["GitLink`"];
-$TestRepos = FileNameJoin[{NotebookDirectory[], "repos"}];
+$TestRepos = FileNameJoin[{If[StringQ[$GitLinkTestDirectory], $GitLinkTestDirectory, NotebookDirectory[]], "repos"}];
 $RepoDirectory = FileNameJoin[{$TemporaryDirectory, "Branch"}];
 Quiet[DeleteDirectory[$RepoDirectory, DeleteContents->True]];
 $Repo = GitClone[FileNameJoin[{$TestRepos, "testrepo", ".gitted"}], $RepoDirectory];

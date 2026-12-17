@@ -41,4 +41,6 @@ namespace Message
 	const char* CheckoutConflict = "checkoutconflict";
 	const char* BadFormat = "badformat";
 	const char* InvalidArguments = "invalidarguments";
+	const char* BadSignature = "badsignature";
+	const char* BlobTooLarge = "toolarge";
 }

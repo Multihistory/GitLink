@@ -12,6 +12,7 @@
 #include "mathlink.h"
 #include "WolframLibrary.h"
 #include "git2.h"
+#include "git2/sys/errors.h"
 #include "GitLinkRepository.h"
 #include "GitLinkCommit.h"
 #include "GitBlob.h"
@@ -26,42 +27,62 @@ GitBlob::GitBlob(const MLExpr& expr)
 
 	if (e.testHead("GitObject") && e.length() == 2 && e.part(1).isString())
 		e = e.part(1);
-	if (repo_.isValid() && e.isString())
+	if (!repo_.isValid())
+		propagateError(repo_);
+	else if (e.isString())
 	{
 		const char* sha = e.asString();
 		if (git_oid_fromstr(&oid_, sha) != 0)
-			errCode_ = Message::BadSHA;
+			setError(Message::BadSHA);
 		else if (git_blob_lookup(&blob_, repo_.repo(), &oid_) != 0)
-			errCode_ = Message::NoBlob;
+			setError(Message::NoBlob);
 	}
 }
 
 GitBlob::GitBlob(const GitLinkRepository& repo, MLINK lnk, const char* format)
 	: repo_(repo.key())
 {
+	// Always read the data from the link, even if it can't be used, so that the link stays in sync.
+	MLExpr data(lnk);
+	bool utf = (strcmp(format, "UTF8String") == 0);
+
 	if (!repo.isValid())
-		return;
-	if (strcmp(format, "UTF8String") == 0 || strcmp(format, "ByteString") == 0)
 	{
-		bool utf = (strcmp(format, "UTF8String") == 0);
-		const unsigned char* bytes;
-		int len, unused;
-		if (utf)
-			MLGetUTF8String(lnk, &bytes, &len, &unused);
-		else
-			MLGetByteString(lnk, &bytes, &len, 0);
-
-		if (git_blob_create_frombuffer(&oid_, repo.repo(), bytes, len) == 0)
-			git_blob_lookup(&blob_, repo.repo(), &oid_);
-
-		if (utf)
-			MLReleaseUTF8String(lnk, bytes, len);
-		else
-			MLReleaseByteString(lnk, bytes, len);
+		propagateError(repo);
 		return;
 	}
-	errCode_ = Message::BadFormat;
-	errCodeParam_ = strdup(format);
+	if (!utf && strcmp(format, "ByteString") != 0)
+	{
+		setError(Message::BadFormat, format);
+		return;
+	}
+	// e.g., $Failed from a failed ExportString (MLGetByteString would give the symbol's name)
+	if (!data.isString())
+	{
+		setError(Message::InvalidArguments);
+		return;
+	}
+
+	MLINK dataLink = data.putToLoopbackLink();
+	const unsigned char* bytes = NULL;
+	int len = 0, unused;
+	if (!(utf ? MLGetUTF8String(dataLink, &bytes, &len, &unused) : MLGetByteString(dataLink, &bytes, &len, 0)))
+		setError(Message::InvalidArguments);
+	else
+	{
+		git_error_clear();
+		if (git_blob_create_from_buffer(&oid_, repo.repo(), bytes, len) != 0 ||
+			git_blob_lookup(&blob_, repo.repo(), &oid_) != 0)
+		{
+			setError(Message::GitOperationFailed, gitErrorMessage("the blob could not be written"));
+		}
+
+		if (utf)
+			MLReleaseUTF8String(dataLink, bytes, len);
+		else
+			MLReleaseByteString(dataLink, bytes, len);
+	}
+	MLClose(dataLink);
 }
 
 GitBlob::~GitBlob()

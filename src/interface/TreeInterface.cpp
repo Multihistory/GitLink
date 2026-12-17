@@ -9,12 +9,12 @@
 #include "mathlink.h"
 #include "WolframLibrary.h"
 #include "git2.h"
+#include "git2/sys/errors.h"
 #include "RepoInterface.h"
 #include "GitLinkRepository.h"
 #include "GitTree.h"
 #include "Message.h"
 #include <climits>
-
 
 EXTERN_C DLLEXPORT int GitExpandTree(WolframLibraryData libData, MLINK lnk)
 {
@@ -26,15 +26,22 @@ EXTERN_C DLLEXPORT int GitExpandTree(WolframLibraryData libData, MLINK lnk)
 	int depthInt = 1;
 
 	if (depth.isInteger())
-		depthInt = depth.asInt();
+	{
+		mint depthMint = depth.asMint();
+		depthInt = (depthMint > INT_MAX) ? INT_MAX : ((depthMint < 0) ? 0 : (int) depthMint);
+	}
 	else if (depth.testSymbol("Infinity") || depth.testHead("DirectedInfinity"))
 		depthInt = INT_MAX;
 
-	if (tree.isValid())
-		tree.writeContents(lnk, depthInt);
-	else
+	git_error_clear();
+	if (!tree.isValid())
 	{
 		tree.mlHandleError(libData, "GitExpandTree");
+		MLPutSymbol(lnk, "$Failed");
+	}
+	else if (!tree.writeContents(lnk, depthInt))
+	{
+		MLHandleError(libData, "GitExpandTree", Message::GitOperationFailed, gitErrorMessage("a subtree could not be read"));
 		MLPutSymbol(lnk, "$Failed");
 	}
 
@@ -50,6 +57,8 @@ EXTERN_C DLLEXPORT int GitWriteTree(WolframLibraryData libData, MLINK lnk)
 
 	git_treebuilder* builder = NULL;
 	std::string repoKey;
+	bool argsFailed = false;
+	git_error_clear();
 	for (int i = 1; i <= treeArgs.length(); i++)
 	{
 		MLExpr arg = treeArgs.part(i);
@@ -70,8 +79,11 @@ EXTERN_C DLLEXPORT int GitWriteTree(WolframLibraryData libData, MLINK lnk)
 				resolvedFileMode = GIT_FILEMODE_BLOB_EXECUTABLE;
 			else if (strcmp(filemode.asString(), "Link") == 0)
 				resolvedFileMode = GIT_FILEMODE_LINK;
+			else if (strcmp(filemode.asString(), "Commit") == 0) // a submodule, as given by GitExpandTree
+				resolvedFileMode = GIT_FILEMODE_COMMIT;
 		}
 
+		argsFailed = true;
 		if (!object.testHead("GitObject") || !name.isString() || resolvedFileMode == GIT_FILEMODE_UNREADABLE ||
 			object.length() != 2 || !object.part(1).isString() || !object.part(2).testHead("GitRepo"))
 		{
@@ -88,17 +100,21 @@ EXTERN_C DLLEXPORT int GitWriteTree(WolframLibraryData libData, MLINK lnk)
 		}
 		if (builder == NULL && git_treebuilder_new(&builder, repo.repo(), NULL))
 		{
-			MLHandleError(libData, "GitWriteTree", Message::GitOperationFailed);
+			MLHandleError(libData, "GitWriteTree", Message::GitOperationFailed, gitErrorMessage("the tree could not be created"));
 			break;
 		}
 		if (git_treebuilder_insert(NULL, builder, name.asString(), object.asOid(), resolvedFileMode))
 		{
-			MLHandleError(libData, "GitWriteTree", Message::GitOperationFailed);
+			MLHandleError(libData, "GitWriteTree", Message::GitOperationFailed, gitErrorMessage("the tree entry could not be added"));
 			break;
 		}
+		argsFailed = false;
 	}
 
-	if (builder != NULL && git_treebuilder_entrycount(builder) == treeArgs.length())
+	// Two entries with the same name give fewer entries than arguments.
+	if (builder != NULL && !argsFailed && git_treebuilder_entrycount(builder) != (size_t) treeArgs.length())
+		MLHandleError(libData, "GitWriteTree", Message::BadTreeEntry);
+	else if (builder != NULL && !argsFailed)
 	{
 		git_oid writtenTree;
 		if (git_treebuilder_write(&writtenTree, builder) == 0)
@@ -108,7 +124,7 @@ EXTERN_C DLLEXPORT int GitWriteTree(WolframLibraryData libData, MLINK lnk)
 			success = true;
 		}
 		else
-			MLHandleError(libData, "GitWriteTree", Message::GitOperationFailed);
+			MLHandleError(libData, "GitWriteTree", Message::GitOperationFailed, gitErrorMessage("the tree could not be written"));
 	}
 
 	if (!success)
@@ -128,9 +144,10 @@ EXTERN_C DLLEXPORT int GitDiffTrees(WolframLibraryData libData, MLINK lnk)
 	GitTree tree2(lnk);
 
 	MLHelper helper(lnk);
-	if (tree1.isValid() && tree2.isValid())
+	PathSet changedFiles;
+	git_error_clear();
+	if (tree1.isValid() && tree2.isValid() && tree1.getDiffPaths(tree2, changedFiles))
 	{
-		PathSet changedFiles = tree1.getDiffPaths(tree2);
 		helper.beginList();
 		for (const auto& path : changedFiles)
 			helper.putString(path);
@@ -138,6 +155,8 @@ EXTERN_C DLLEXPORT int GitDiffTrees(WolframLibraryData libData, MLINK lnk)
 	}
 	else
 	{
+		if (tree1.isValid() && tree2.isValid())
+			MLHandleError(libData, "GitDiffTrees", Message::GitOperationFailed, gitErrorMessage("a subtree could not be read"));
 		tree1.mlHandleError(libData, "GitDiffTrees");
 		tree2.mlHandleError(libData, "GitDiffTrees");
 		helper.putSymbol("$Failed");
@@ -153,11 +172,16 @@ EXTERN_C DLLEXPORT int GitIndexTree(WolframLibraryData libData, MLINK lnk)
 
 	GitLinkRepository repo(lnk);
 
-	git_index* index;
-	if (!git_repository_index(&index, repo.repo()))
+	// No messages: GitCommit calls this for every commit, also when it doesn't need the tree (and reports its own
+	// errors when it does).
+	git_index* index = NULL;
+	if (repo.isValid() && repo.index(&index) == 0)
 	{
-		GitTree indexTree(repo, index);
-		indexTree.write(lnk);
+		{
+			GitTree indexTree(repo, index);
+			indexTree.write(lnk);
+		}
+		git_index_free(index);
 	}
 	else
 		MLPutSymbol(lnk, "$Failed");

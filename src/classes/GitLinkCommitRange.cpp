@@ -50,15 +50,14 @@ void GitLinkCommitRange::writeRange(MLINK link, bool lengthOnly)
 
 	if (isValid())
 	{
-		int i = 0;
+		mint i = 0;
 		git_oid oid;
-		char sha[GIT_OID_HEXSZ + 1];
 
 		if (lengthOnly)
 		{
 			while (git_revwalk_next(&oid, repo_.revWalker()) == 0)
 				i++;
-			helper.putInt(i);
+			helper.putMint(i);
 		}
 		else
 		{
