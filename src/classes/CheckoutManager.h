@@ -11,9 +11,6 @@ public:
 	bool initCheckout(WolframLibraryData libData, const char* ref, const GitTree& refTree);
 	bool doCheckout(const GitTree& refTree);
 
-	/// If the repo is invalid, the repo issues its own error (e.g., General::notowner with its path).
-	void mlHandleError(WolframLibraryData libData, const char* functionName) const override;
-
 private:
 	PathSet refChangedFiles_;
 	std::string ref_;

@@ -31,9 +31,6 @@ public:
 
 	~GitLinkRepository();
 
-	void mlHandleError(WolframLibraryData libData, const char* functionName) const override;
-
-
 	bool isValid() const { return repo_ != NULL; };
 
 	std::string key() const { return key_; };
@@ -69,8 +66,6 @@ private:
 	mutable Signature* committer_;
 	std::string key_;
 	mutable git_revwalk* revWalker_ = NULL;
-	/// The path of a repo that libgit2 didn't open because another user owns it, for General::notowner
-	std::string notOwnerPath_;
 
 	void openCachedRepo_();
 	void writeConflictList_(MLHelper& helper) const;

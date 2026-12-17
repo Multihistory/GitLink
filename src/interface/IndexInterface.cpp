@@ -17,13 +17,6 @@
 #include "Signature.h"
 
 
-// The message of the last libgit2 error, or fallback if the last failure didn't come from libgit2
-static const char* gitErrorMessage(const char* fallback)
-{
-	const git_error* error = git_error_last();
-	return (error != NULL && error->klass != GIT_ERROR_NONE && error->message != NULL) ? error->message : fallback;
-}
-
 EXTERN_C DLLEXPORT int GitAddRemovePath(WolframLibraryData libData, MLINK lnk)
 {
 	long argCount;
@@ -38,7 +31,8 @@ EXTERN_C DLLEXPORT int GitAddRemovePath(WolframLibraryData libData, MLINK lnk)
 	const bool isAdd = (strcmp(command, "GitAdd") == 0);
 	const bool isReset = (strcmp(command, "GitReset") == 0);
 
-	MLExpr returnList(MLLinkEnvironment(lnk), MLExpr::eConstructEmptyFunction, "List");
+	// the paths which were added or reset
+	std::deque<std::string> changedFilenames;
 
 	if (!repo.isValid())
 		repo.mlHandleError(libData, command);
@@ -63,7 +57,6 @@ EXTERN_C DLLEXPORT int GitAddRemovePath(WolframLibraryData libData, MLINK lnk)
 		else
 		{
 			std::deque<std::string> actualFilenames = status.allFileNames().getPathSpecMatches(path);
-			std::deque<std::string> changedFilenames;
 			int firstError = 0;
 			std::string firstErrorMessage;
 
@@ -111,8 +104,6 @@ EXTERN_C DLLEXPORT int GitAddRemovePath(WolframLibraryData libData, MLINK lnk)
 			}
 			if (discardChanges)
 				git_index_read(index, true);
-			for (const auto& it : changedFilenames)
-				returnList.append(MLExpr(MLLinkEnvironment(lnk), MLExpr::eConstructString, PathString(it)));
 
 			if (firstError != 0)
 				MLHandleError(libData, command, Message::GitOperationFailed, firstErrorMessage.c_str());
@@ -120,6 +111,10 @@ EXTERN_C DLLEXPORT int GitAddRemovePath(WolframLibraryData libData, MLINK lnk)
 		}
 	}
 
-	returnList.putToLink(lnk);
+	MLHelper helper(lnk);
+	helper.beginList();
+	for (const auto& it : changedFilenames)
+		helper.putString(PathString(it));
+	helper.endList();
 	return LIBRARY_NO_ERROR;
 }

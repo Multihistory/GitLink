@@ -33,9 +33,9 @@
 static const char* NotOwnerMessage = "notowner";
 
 GitLinkRepository::GitLinkRepository(const MLExpr& expr)
-	: key_()
-	, repo_(NULL)
+	: repo_(NULL)
 	, committer_(NULL)
+	, key_()
 {
 	MLExpr e = expr;
 
@@ -58,24 +58,24 @@ GitLinkRepository::GitLinkRepository(const MLExpr& expr)
 	}
 
 	openCachedRepo_();
-	if (!isValid() && errCode_ == NULL)
-		errCode_ = Message::BadRepo;
+	if (!isValid() && errorCode() == NULL)
+		setError(Message::BadRepo);
 }
 
 GitLinkRepository::GitLinkRepository(const std::string& key)
-	: key_(key)
-	, repo_()
+	: repo_()
 	, committer_(NULL)
+	, key_(key)
 {
 	openCachedRepo_();
-	if (!isValid() && errCode_ == NULL)
-		errCode_ = Message::BadRepo;
+	if (!isValid() && errorCode() == NULL)
+		setError(Message::BadRepo);
 }
 
 GitLinkRepository::GitLinkRepository(git_repository* repo, WolframLibraryData libData)
-	: key_(PathString(git_repository_path(repo)).native())
-	, repo_(repo)
+	: repo_(repo)
 	, committer_(NULL)
+	, key_(PathString(git_repository_path(repo)).native())
 {
 	// e.g., GitClone first runs GitInit in the directory, then deletes that repo and clones into it
 	auto it = ManagedRepoMap.find(key_);
@@ -83,7 +83,7 @@ GitLinkRepository::GitLinkRepository(git_repository* repo, WolframLibraryData li
 		git_repository_free(it->second);
 	ManagedRepoMap[key_] = repo_;
 	if (!isValid())
-		errCode_ = Message::BadRepo;
+		setError(Message::BadRepo);
 }
 
 
@@ -138,23 +138,11 @@ void GitLinkRepository::openCachedRepo_()
 	{
 		// libgit2 refuses to open repos owned by another user, unless git's safe.directory setting allows them
 		if (err == GIT_EOWNER)
-		{
-			errCode_ = NotOwnerMessage;
-			notOwnerPath_ = key_;
-		}
+			setError(NotOwnerMessage, key_.c_str());
 		git_repository_free(repo_);
 		repo_ = NULL;
 		key_ = std::string();
 	}			
-}
-
-void GitLinkRepository::mlHandleError(WolframLibraryData libData, const char* functionName) const
-{
-	// Copy the path only when the message is issued: only mlHandleError frees errCodeParam_, and most callers given
-	// an invalid repo only check isValid().
-	if (errCode_ == NotOwnerMessage && errCodeParam_ == NULL)
-		errCodeParam_ = strdup(notOwnerPath_.c_str());
-	GitLinkSuperClass::mlHandleError(libData, functionName);
 }
 
 bool GitLinkRepository::fetch(WolframLibraryData libData, const char* remoteName, const char* privateKeyFile, const MLExpr& prune, const MLExpr& downloadTags)
@@ -162,23 +150,22 @@ bool GitLinkRepository::fetch(WolframLibraryData libData, const char* remoteName
 	if (!isValid())
 	{
 		// keep the reason the constructor found, if any
-		if (errCode_ == NULL)
-			errCode_ = Message::BadRepo;
+		if (errorCode() == NULL)
+			setError(Message::BadRepo);
 		return false;
 	}
 
-	errCode_ = errCodeParam_ = NULL;
+	clearError();
 	git_error_clear();
 
 	RemoteConnector connector(libData, repo_, remoteName, privateKeyFile);
 	if (!connector.isValidRemote())
-		errCode_ = Message::BadRemote;
+		setError(Message::BadRemote);
 	else if (!connector.fetch())
 	{
-		errCode_ = Message::RemoteConnectionFailed;
-		errCodeParam_ = strdup(git_error_last()->message);
+		setError(Message::RemoteConnectionFailed, git_error_last()->message);
 	}
-	if (errCode_)
+	if (errorCode())
 		return false;
 	
 	git_fetch_options opts = GIT_FETCH_OPTIONS_INIT;
@@ -203,18 +190,16 @@ bool GitLinkRepository::fetch(WolframLibraryData libData, const char* remoteName
 
 	if (git_remote_download(connector.remote(), NULL, &opts))
 	{
-		errCode_ = Message::DownloadFailed;
-		errCodeParam_ = strdup(git_error_last()->message);
+		setError(Message::DownloadFailed, git_error_last()->message);
 	}
 
 	git_remote_disconnect(connector.remote());
-	if (errCode_)
+	if (errorCode())
 		return false;
 
 	if (git_remote_update_tips(connector.remote(), &connector.callbacks(), GIT_REMOTE_UPDATE_FETCHHEAD, opts.download_tags, "Wolfram GitLink: fetch"))
 	{
-		errCode_ = Message::UpdateTipsFailed;
-		errCodeParam_ = strdup(git_error_last()->message);
+		setError(Message::UpdateTipsFailed, git_error_last()->message);
 		return false;
 	}
 
@@ -224,12 +209,11 @@ bool GitLinkRepository::fetch(WolframLibraryData libData, const char* remoteName
 		(opts.prune == GIT_FETCH_PRUNE_UNSPECIFIED && git_remote_prune_refs(connector.remote()));
 	if (doPrune && git_remote_prune(connector.remote(), &connector.callbacks()) < 0)
 	{
-		errCode_ = Message::GitOperationFailed;
-		errCodeParam_ = strdup(git_error_last()->message);
+		setError(Message::GitOperationFailed, git_error_last()->message);
 		return false;
 	}
 
-	return (errCode_ == NULL);
+	return (errorCode() == NULL);
 }
 
 bool GitLinkRepository::push(WolframLibraryData libData, const char* remoteName, const char* privateKeyFile, const char* branchName)
@@ -237,24 +221,23 @@ bool GitLinkRepository::push(WolframLibraryData libData, const char* remoteName,
 	if (!isValid())
 	{
 		// keep the reason the constructor found, if any
-		if (errCode_ == NULL)
-			errCode_ = Message::BadRepo;
+		if (errorCode() == NULL)
+			setError(Message::BadRepo);
 		return false;
 	}
 
-	errCode_ = errCodeParam_ = NULL;
+	clearError();
 	git_error_clear();
 
 	RemoteConnector connector(libData, repo_, remoteName, privateKeyFile);
 	if (!connector.isValidRemote())
-		errCode_ = Message::BadRemote;
+		setError(Message::BadRemote);
 	else if (!connector.push())
 	{
-		errCode_ = Message::RemoteConnectionFailed;
-		errCodeParam_ = strdup(git_error_last()->message);
+		setError(Message::RemoteConnectionFailed, git_error_last()->message);
 	}
 
-	if (errCode_)
+	if (errorCode())
 		return false;
 
 	git_push_options opts = GIT_PUSH_OPTIONS_INIT;
@@ -270,8 +253,7 @@ bool GitLinkRepository::push(WolframLibraryData libData, const char* remoteName,
 	// granular error-handling.
 	if (git_remote_upload(connector.remote(), &specs, &opts))
 	{
-		errCode_ = Message::UploadFailed;
-		errCodeParam_ = strdup(git_error_last()->message);
+		setError(Message::UploadFailed, git_error_last()->message);
 	}
 	else
 	{
@@ -281,19 +263,17 @@ bool GitLinkRepository::push(WolframLibraryData libData, const char* remoteName,
 		bool tipsUpdated = git_remote_update_tips(connector.remote(), &connector.callbacks(), GIT_REMOTE_UPDATE_FETCHHEAD, GIT_REMOTE_DOWNLOAD_TAGS_UNSPECIFIED, "GitLink: push") == 0;
 		if (!connector.pushRejection().empty())
 		{
-			errCode_ = Message::RefNotPushed;
-			errCodeParam_ = strdup(connector.pushRejection().c_str());
+			setError(Message::RefNotPushed, connector.pushRejection().c_str());
 		}
 		else if (!tipsUpdated)
 		{
-			errCode_ = Message::UpdateTipsFailed;
-			errCodeParam_ = strdup(git_error_last()->message);
+			setError(Message::UpdateTipsFailed, git_error_last()->message);
 		}
 	}
 
 	git_remote_disconnect(connector.remote());
 
-	return (errCode_ == NULL);
+	return (errorCode() == NULL);
 }
 
 bool GitLinkRepository::setHead(const char* refName)
@@ -302,32 +282,30 @@ bool GitLinkRepository::setHead(const char* refName)
 	if (!isValid())
 	{
 		// keep the reason the constructor found, if any
-		if (errCode_ == NULL)
-			errCode_ = Message::BadRepo;
+		if (errorCode() == NULL)
+			setError(Message::BadRepo);
 		return false;
 	}
-	errCode_ = errCodeParam_ = NULL;
+	clearError();
 	git_error_clear();
 	if (git_reference_dwim(&reference, repo_, refName))
 	{
 		GitLinkCommit commit(*this, refName);
 		if (!commit.isValid())
-			errCode_ = Message::BadCommitish;
+			setError(Message::BadCommitish);
 		else if (git_repository_set_head_detached(repo_, commit.oid()))
 		{
-			errCode_ = Message::GitOperationFailed;
-			errCodeParam_ = strdup(git_error_last()->message);
+			setError(Message::GitOperationFailed, git_error_last()->message);
 		}
 	}
 	else if (git_repository_set_head(repo_, git_reference_name(reference)))
 	{
-		errCode_ = Message::GitOperationFailed;
-		errCodeParam_ = strdup(git_error_last()->message);
+		setError(Message::GitOperationFailed, git_error_last()->message);
 	}
 
 	if (reference != NULL)
 		git_reference_free(reference);
-	return errCode_ == NULL;
+	return errorCode() == NULL;
 }
 
 bool GitLinkRepository::checkoutHead(WolframLibraryData libData, const MLExpr& strategy, const MLExpr& notifyFlags)
@@ -335,8 +313,8 @@ bool GitLinkRepository::checkoutHead(WolframLibraryData libData, const MLExpr& s
 	if (!isValid())
 	{
 		// keep the reason the constructor found, if any
-		if (errCode_ == NULL)
-			errCode_ = Message::BadRepo;
+		if (errorCode() == NULL)
+			setError(Message::BadRepo);
 		return false;
 	}
 	git_error_clear();
@@ -404,8 +382,7 @@ bool GitLinkRepository::checkoutHead(WolframLibraryData libData, const MLExpr& s
 	if (!git_checkout_head(repo_, &opts))
 		return true;
 
-	errCode_ = Message::CheckoutFailed;
-	errCodeParam_ = strdup(git_error_last()->message);
+	setError(Message::CheckoutFailed, git_error_last()->message);
 	return false;
 }
 
@@ -501,7 +478,7 @@ void GitLinkRepository::writeRemotes(MLHelper& helper) const
 	helper.beginFunction("Association");
 	if (!git_remote_list(&remotesList, repo_))
 	{
-		for (int i = 0; i < remotesList.count; i++)
+		for (size_t i = 0; i < remotesList.count; i++)
 		{
 			git_remote* remote;
 			git_strarray refspecs;
@@ -519,7 +496,7 @@ void GitLinkRepository::writeRemotes(MLHelper& helper) const
 			helper.beginList();
 			if (git_remote_get_fetch_refspecs(&refspecs, remote) == 0)
 			{
-				for (int j = 0; j < refspecs.count; j++)
+				for (size_t j = 0; j < refspecs.count; j++)
 					helper.putString(refspecs.strings[j]);
 				git_strarray_dispose(&refspecs);
 			}
@@ -528,7 +505,7 @@ void GitLinkRepository::writeRemotes(MLHelper& helper) const
 			helper.beginList();
 			if (git_remote_get_push_refspecs(&refspecs, remote) == 0)
 			{
-				for (int j = 0; j < refspecs.count; j++)
+				for (size_t j = 0; j < refspecs.count; j++)
 					helper.putString(refspecs.strings[j]);
 				git_strarray_dispose(&refspecs);
 			}
@@ -569,7 +546,7 @@ void GitLinkRepository::writeTagList_(MLHelper& helper) const
 	helper.beginList();
 	if (!git_tag_list(&tagNames, repo_))
 	{
-		for (int i = 0; i < tagNames.count; i++)
+		for (size_t i = 0; i < tagNames.count; i++)
 			helper.putString(tagNames.strings[i]);
 		git_strarray_dispose(&tagNames);
 	}
@@ -586,7 +563,7 @@ git_tree* GitLinkRepository::copyTree(const MLExpr& expr)
 	{
 		git_index* index = NULL;
 		if (git_repository_index(&index, repo_) || git_index_write_tree_to(&treeSha, index, repo_))
-			errCode_ = Message::NoIndex;
+			setError(Message::NoIndex);
 		else
 			treeShaFilled = true;
 		if (index)
@@ -595,7 +572,7 @@ git_tree* GitLinkRepository::copyTree(const MLExpr& expr)
 	else if (expr.isString())
 	{
 		if (git_oid_fromstr(&treeSha, expr.asString()))
-			errCode_ = Message::BadSHA;
+			setError(Message::BadSHA);
 		else
 			treeShaFilled = true;
 	}
@@ -603,7 +580,7 @@ git_tree* GitLinkRepository::copyTree(const MLExpr& expr)
 	if (treeShaFilled)
 	{
 		if (git_object_lookup((git_object**) &returnValue, repo_, &treeSha, GIT_OBJECT_TREE))
-			errCode_ = Message::NoTree;
+			setError(Message::NoTree);
 	}
 	return returnValue;
 }

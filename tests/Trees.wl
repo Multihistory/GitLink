@@ -284,6 +284,22 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*GitStatus says why it fails (it returned $Failed silently).*)
+
+
+VerificationTest[
+	repo = newRepo["status-bare", "Bare"->True];
+	GitStatus[repo]
+	,
+	$Failed
+	,
+	{GitStatus::barerepo}
+	,
+	TestID->"trees-index-refs-status-bare"
+]
+
+
 (* ::Subsection:: *)
 (*A locked index*)
 
@@ -499,6 +515,43 @@ VerificationTest[
 	,
 	TestID->"trees-index-refs-checkout-nested-dirs"
 ]
+
+
+(* ::Text:: *)
+(*A branch whose tree can't be read completely (a subtree object is missing) isn't checked out: HEAD and the working tree are left alone (the files which could be read were checked out, and HEAD was moved). Loose objects are read-only, which keeps Windows from deleting them.*)
+
+
+If[$OperatingSystem =!= "Windows",
+VerificationTest[
+	repo = nestedRepo["checkout-missing-subtree"];
+	GitCreateBranch[repo, "b"];
+	GitCheckoutReference[repo, "b"];
+	writeFile[repo, "a.txt", "a on b"];
+	writeFile[repo, "newdir", "sub", "n.txt", "n"];
+	GitAdd[repo, All];
+	GitCommit[repo, "change a.txt and add newdir"];
+	GitCheckoutReference[repo, "master"];
+	subtreeSHA = GitSHA[ToGitObject[repo, "b:newdir/sub"]];
+	DeleteFile[FileNameJoin[{repo["GitDirectory"], "objects", StringTake[subtreeSHA, 2], StringDrop[subtreeSHA, 2]}]];
+	repo = reopenRepo[repo];
+	head = GitSHA[repo, "HEAD"];
+	args = messageArguments[result = GitCheckoutReference[repo, "b"]];
+	{
+		result,
+		MatchQ[args, {{_String?(StringContainsQ[#, subtreeSHA]&)}}],
+		GitProperties[repo, "HeadBranch"],
+		GitSHA[repo, "HEAD"] === head,
+		readFile[repo, "a.txt"],
+		FileExistsQ[repoFile[repo, "newdir"]],
+		Flatten[Values[GitStatus[repo]]]
+	}
+	,
+	{$Failed, True, "master", True, "a", False, {}}
+	,
+	{GitCheckoutReference::checkoutfailed}
+	,
+	TestID->"trees-index-refs-checkout-missing-subtree"
+]]
 
 
 (* ::Subsection:: *)
@@ -795,6 +848,30 @@ VerificationTest[
 	{GitCreateTag::gitoperationfailed}
 	,
 	TestID->"trees-index-refs-create-tag"
+]
+
+
+(* ::Text:: *)
+(*An annotated tag with an invalid "Signature" fails with badsignature (it failed with an internal libgit2 message). A lightweight tag has no signature, so it doesn't matter there.*)
+
+
+VerificationTest[
+	repo = nestedRepo["create-tag-bad-signature"];
+	head = ToGitObject[repo, "HEAD"];
+	{
+		GitCreateTag[repo, "no-email", "HEAD", "a tag", "Signature" -> <|"Name" -> "A"|>],
+		messageArguments[GitCreateTag[repo, "not-a-signature", "HEAD", "a tag", "Signature" -> "nonsense"]],
+		GitProperties[repo, "Tags"],
+		GitProperties[GitCreateTag[repo, "good", "HEAD", "a tag", "Signature" -> <|"Name" -> "A", "Email" -> "a@example.com"|>], "TagCommitter"][[{"Name", "Email"}]],
+		GitCreateTag[repo, "light", "HEAD", None, "Signature" -> "nonsense"] === head,
+		Sort[GitProperties[repo, "Tags"]]
+	}
+	,
+	{$Failed, {{"Signature"}}, {}, <|"Name" -> "A", "Email" -> "a@example.com"|>, True, {"good", "light"}}
+	,
+	{GitCreateTag::badsignature, GitCreateTag::badsignature}
+	,
+	TestID->"trees-index-refs-create-tag-bad-signature"
 ]
 
 

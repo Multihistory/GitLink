@@ -16,13 +16,6 @@
 #include "Message.h"
 #include <climits>
 
-// The message of the last libgit2 error, or fallback if the last failure didn't come from libgit2
-static const char* gitErrorMessage(const char* fallback)
-{
-	const git_error* error = git_error_last();
-	return (error != NULL && error->klass != GIT_ERROR_NONE && error->message != NULL) ? error->message : fallback;
-}
-
 EXTERN_C DLLEXPORT int GitExpandTree(WolframLibraryData libData, MLINK lnk)
 {
 	long argCount;
@@ -119,7 +112,7 @@ EXTERN_C DLLEXPORT int GitWriteTree(WolframLibraryData libData, MLINK lnk)
 	}
 
 	// Two entries with the same name give fewer entries than arguments.
-	if (builder != NULL && !argsFailed && git_treebuilder_entrycount(builder) != treeArgs.length())
+	if (builder != NULL && !argsFailed && git_treebuilder_entrycount(builder) != (size_t) treeArgs.length())
 		MLHandleError(libData, "GitWriteTree", Message::BadTreeEntry);
 	else if (builder != NULL && !argsFailed)
 	{

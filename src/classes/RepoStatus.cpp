@@ -48,6 +48,7 @@ RepoStatus::RepoStatus(GitLinkRepository& repo, bool doRenames, bool includeIgno
 void RepoStatus::updateStatus()
 {
 	isValid_ = false;
+	clearError();
 	indexStatus_.clear();
 	workingTreeStatus_.clear();
 
@@ -58,7 +59,7 @@ void RepoStatus::updateStatus()
 	}
 	if (git_repository_is_bare(repo_.repo()))
 	{
-		errCode_ = Message::BareRepo;
+		setError(Message::BareRepo);
 		return;
 	}
 
@@ -102,14 +103,14 @@ void RepoStatus::updateStatus()
 
 	if (getStatus(indexStatus_))
 	{
-		errCode_ = Message::NoIndex;
+		setError(Message::NoIndex);
 		return;
 	}
 
 	options.show = GIT_STATUS_SHOW_WORKDIR_ONLY;
 	if (getStatus(workingTreeStatus_))
 	{
-		errCode_ = Message::NoWorkingTree;
+		setError(Message::NoWorkingTree);
 		return;
 	}
 	isValid_ = true;
@@ -230,6 +231,19 @@ static bool pathExists(const std::string& path, bool onlyNonDirectories)
 		return false;
 	std::wstring widePath(length, L'\0');
 	MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &widePath[0], length);
+	widePath.resize(length - 1);
+	// A path of MAX_PATH characters or more (which libgit2 checks out if core.longpaths is set) is only found in the
+	// \\?\ form, which takes backslashes only. path is absolute, as libgit2 gives it: C:/... or //server/share/...
+	if (widePath.size() >= MAX_PATH && widePath.compare(0, 4, L"\\\\?\\") != 0)
+	{
+		for (auto& c : widePath)
+			if (c == L'/')
+				c = L'\\';
+		if (widePath.compare(0, 2, L"\\\\") == 0)
+			widePath = L"\\\\?\\UNC\\" + widePath.substr(2);
+		else if (widePath.size() >= 3 && widePath[1] == L':' && widePath[2] == L'\\')
+			widePath = L"\\\\?\\" + widePath;
+	}
 	DWORD attributes = GetFileAttributesW(widePath.c_str());
 	if (attributes == INVALID_FILE_ATTRIBUTES)
 		return false;

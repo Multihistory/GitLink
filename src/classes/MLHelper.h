@@ -174,4 +174,8 @@ inline int MLPutMint(MLINK mlp, mint w)
 }
 
 const char* OtypeToString(git_object_t otype);
+
+/// The message of the last libgit2 error, or fallback if libgit2 didn't set one (call git_error_clear() before the
+/// operation, so that an earlier error isn't taken for its failure)
+const char* gitErrorMessage(const char* fallback);
 #endif // MLHelper_h_

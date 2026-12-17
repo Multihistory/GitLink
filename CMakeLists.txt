@@ -140,11 +140,14 @@ target_include_directories(gitLink PRIVATE
   "${GITLINK_DEPS_DIR}/include")
 target_include_directories(gitLink SYSTEM PRIVATE "${_libraryLinkIncludeDir}" "${_mathLinkDir}")
 
-target_compile_definitions(gitLink PRIVATE SIXTYFOURBIT $<$<CONFIG:Debug>:DEBUG=1>)
+# GIT_DEPRECATE_HARD hides libgit2's deprecated names, so that using one fails the build.
+target_compile_definitions(gitLink PRIVATE SIXTYFOURBIT GIT_DEPRECATE_HARD $<$<CONFIG:Debug>:DEBUG=1>)
 if(APPLE)
   target_compile_definitions(gitLink PRIVATE MAC)
 elseif(WIN32)
-  target_compile_definitions(gitLink PRIVATE WIN _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+  # _CRT_NONSTDC_NO_WARNINGS: POSIX names like strdup are fine
+  target_compile_definitions(gitLink PRIVATE WIN _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS NOMINMAX
+    WIN32_LEAN_AND_MEAN)
 else()
   target_compile_definitions(gitLink PRIVATE UNIX)
 endif()

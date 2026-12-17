@@ -42,6 +42,7 @@ namespace Message
 	extern const char* CheckoutConflict;
 	extern const char* BadFormat;
 	extern const char* InvalidArguments;
+	extern const char* BadSignature;
 }
 #endif // Message_h_
 

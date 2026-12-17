@@ -36,9 +36,9 @@ GitTree::GitTree(const GitLinkRepository& repo, git_index* index)
 {
 	// fails, e.g., if the index has conflicts
 	if (git_index_write_tree_to(&oid_, index, repo.repo()) != 0)
-		errCode_ = Message::CantWriteTree;
+		setError(Message::CantWriteTree);
 	else if (git_tree_lookup(&tree_, repo.repo(), &oid_) != 0)
-		errCode_ = Message::NoTree;
+		setError(Message::NoTree);
 }
 
 GitTree::GitTree(const GitLinkRepository& repo, const char* reference)
@@ -77,9 +77,9 @@ GitTree::GitTree(const MLExpr& expr)
 	{
 		const char* sha = e.asString();
 		if (git_oid_fromstr(&oid_, sha) != 0)
-			errCode_ = Message::BadSHA;
+			setError(Message::BadSHA);
 		else if (git_tree_lookup(&tree_, repo_.repo(), &oid_) != 0)
-			errCode_ = Message::NoTree;
+			setError(Message::NoTree);
 	}
 }
 
@@ -191,10 +191,16 @@ bool GitTree::getDiffPaths(const GitTree& theirTree, PathSet& files) const
 	files.clear();
 	if (tree_ == NULL || theirTree.tree_ == NULL)
 		return false;
-	// Walk both trees even if one fails, so that the paths found in the parts which could be read are given.
-	bool success = (git_tree_walk(tree_, GIT_TREEWALK_PRE, GitTree::addTreeEntryToMap_, (void*) &ourTreeEntries) == 0);
-	if (git_tree_walk(theirTree.tree_, GIT_TREEWALK_PRE, GitTree::addTreeEntryToMap_, (void*) &theirTreeEntries) != 0)
-		success = false;
+	// Stop at the first failure, so that libgit2's error is the one which says why.
+	if (git_tree_walk(tree_, GIT_TREEWALK_PRE, GitTree::addTreeEntryToMap_, (void*) &ourTreeEntries) != 0 ||
+		git_tree_walk(theirTree.tree_, GIT_TREEWALK_PRE, GitTree::addTreeEntryToMap_, (void*) &theirTreeEntries) != 0)
+	{
+		for (auto& entry : ourTreeEntries)
+			git_tree_entry_free(entry.second);
+		for (auto& entry : theirTreeEntries)
+			git_tree_entry_free(entry.second);
+		return false;
+	}
 
 	for (auto& entry : ourTreeEntries)
 	{
@@ -223,14 +229,7 @@ bool GitTree::getDiffPaths(const GitTree& theirTree, PathSet& files) const
 	// Older libgit2 versions needed the parent directories of files which are only on one side of the
 	// diff, too, for checking out with GIT_CHECKOUT_DISABLE_PATHSPEC_MATCH. libgit2 1.9 doesn't.
 
-	return success;
-}
-
-PathSet GitTree::getDiffPaths(const GitTree& theirTree) const
-{
-	PathSet files;
-	getDiffPaths(theirTree, files);
-	return files;
+	return true;
 }
 
 int GitTree::addTreeEntryToMap_(const char* root, const git_tree_entry* entry, void* payload)
@@ -285,7 +284,7 @@ int GitTree::resetIndexToTreeEntry(git_index* index, const char* filename) const
 	if (strlen(filename) > GIT_INDEX_ENTRY_NAMEMASK)
 		newIndexEntry.flags = GIT_INDEX_ENTRY_NAMEMASK;
 	else
-		newIndexEntry.flags |= (GIT_INDEX_ENTRY_NAMEMASK & strlen(filename));
+		newIndexEntry.flags |= (uint16_t) (GIT_INDEX_ENTRY_NAMEMASK & strlen(filename));
 
 	// Copy to relevant fields of index entry from tree
 	newIndexEntry.mode = git_tree_entry_filemode_raw(treeEntry);

@@ -258,7 +258,12 @@ void MLHelper::putBlobUTF8String(const git_blob* blob)
 void MLHelper::putBlobByteString(const git_blob* blob)
 {
 	MLINK lnk = tmpLinks_.front();
-	MLPutByteString(lnk, (const unsigned char*)git_blob_rawcontent(blob), git_blob_rawsize(blob));
+	// MLPutByteString takes a long, which has 32 bits on Windows: don't truncate a larger blob.
+	const git_object_size_t size = git_blob_rawsize(blob);
+	if (size > (git_object_size_t)LONG_MAX)
+		MLPutSymbol(lnk, "$Failed");
+	else
+		MLPutByteString(lnk, (const unsigned char*)git_blob_rawcontent(blob), (long)size);
 	incrementArgumentCount_();
 }
 
@@ -516,4 +521,10 @@ const char* OtypeToString(git_object_t otype)
 		case GIT_OBJECT_REF_DELTA:	return "ObjectDelta";
 		default:					return "None";
 	}
+}
+
+const char* gitErrorMessage(const char* fallback)
+{
+	const git_error* error = git_error_last();
+	return (error != NULL && error->klass != GIT_ERROR_NONE && error->message != NULL) ? error->message : fallback;
 }

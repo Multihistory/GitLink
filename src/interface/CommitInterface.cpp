@@ -89,7 +89,7 @@ EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 		badSignatureOption = "CommitterSignature";
 	if (badSignatureOption)
 	{
-		MLHandleError(libData, "GitCommit", "badsignature", badSignatureOption);
+		MLHandleError(libData, "GitCommit", Message::BadSignature, badSignatureOption);
 		MLPutSymbol(lnk, "$Failed");
 		return LIBRARY_NO_ERROR;
 	}
@@ -151,7 +151,7 @@ EXTERN_C DLLEXPORT int GitMergeBase(WolframLibraryData libData, MLINK lnk)
 	}
 
 	std::vector<git_oid> oidArray(commits.size());
-	for (int i = 0; i < commits.size(); i++)
+	for (size_t i = 0; i < commits.size(); i++)
 		git_oid_cpy(&oidArray[i], commits[i].oid());
 
 	git_oid result;
@@ -198,8 +198,8 @@ EXTERN_C DLLEXPORT int GitAheadBehind(WolframLibraryData libData, MLINK lnk)
 	else
 	{
 		MLPutFunction(lnk, "List", 2);
-		MLPutInteger(lnk, ahead);
-		MLPutInteger(lnk, behind);
+		MLPutInteger64(lnk, (mlint64) ahead);
+		MLPutInteger64(lnk, (mlint64) behind);
 	}
 
 	return LIBRARY_NO_ERROR;

@@ -61,7 +61,14 @@ bool CheckoutManager::initCheckout(WolframLibraryData libData, const char* ref, 
 		return false;
 	}
 
-	refChangedFiles_ = headTree.getDiffPaths(refTree);
+	// If a tree can't be read (e.g., an object is missing), the files to check out aren't known, so fail rather than
+	// checking out some of them and moving HEAD.
+	git_error_clear();
+	if (!headTree.getDiffPaths(refTree, refChangedFiles_))
+	{
+		setError(Message::CheckoutFailed, gitErrorMessage("a tree could not be read"));
+		return false;
+	}
 	ref_ = ref;
 
 	for (const auto& file : refChangedFiles_)
@@ -72,7 +79,7 @@ bool CheckoutManager::initCheckout(WolframLibraryData libData, const char* ref, 
 #endif // MAC || WIN
 		if (status.fileChanged(decasedfile))
 		{
-			errCode_ = Message::CheckoutConflict;
+			setError(Message::CheckoutConflict);
 			return false;
 		}
 	}
@@ -96,8 +103,7 @@ bool CheckoutManager::doCheckout(const GitTree& refTree)
 	else if (git_checkout_tree(repo_.repo(), refTree, &options))
 	{
 		freePaths_(&options.paths);
-		errCode_ = Message::CheckoutFailed;
-		errCodeParam_ = strdup(git_error_last()->message);
+		setError(Message::CheckoutFailed, gitErrorMessage("the files could not be checked out"));
 		return false;
 	}
 
@@ -116,14 +122,6 @@ bool CheckoutManager::doCheckout(const GitTree& refTree)
 	freePaths_(&options.paths);
 
 	return true;
-}
-
-void CheckoutManager::mlHandleError(WolframLibraryData libData, const char* functionName) const
-{
-	if (!repo_.isValid())
-		repo_.mlHandleError(libData, functionName);
-	else
-		GitLinkSuperClass::mlHandleError(libData, functionName);
 }
 
 void CheckoutManager::populatePaths_(git_strarray* strarray) const

@@ -32,14 +32,6 @@ static void reportOpenFailure(WolframLibraryData libData, const GitLinkRepositor
 		repo.mlHandleError(libData, functionName);
 }
 
-/* The message parameter for a libgit2 failure: libgit2's own message if it set one (call git_error_clear() before the
-   operation), and otherwise the given description. */
-static const char* gitErrorMessage(const char* fallback)
-{
-	const git_error* error = git_error_last();
-	return (error != NULL && error->klass != GIT_ERROR_NONE && error->message != NULL) ? error->message : fallback;
-}
-
 EXTERN_C DLLEXPORT int GitProperties(WolframLibraryData libData, MLINK lnk)
 {
 	long argCount;
@@ -62,13 +54,16 @@ EXTERN_C DLLEXPORT int GitStatus(WolframLibraryData libData, MLINK lnk)
 	MLExpr doIgnored(lnk);
 	MLExpr recurseUntrackedDirs(lnk);
 
-	reportOpenFailure(libData, repo, "GitStatus");
 	RepoStatus status(repo, doRenames.asBool(), doIgnored.asBool(), recurseUntrackedDirs.asBool());
 
 	if (status.isValid())
 		status.writeStatus(lnk);
 	else
+	{
+		// e.g., barerepo, or why the repo couldn't be opened, which the status has from the repo
+		status.mlHandleError(libData, "GitStatus");
 		MLPutSymbol(lnk, "$Failed");
+	}
 	return LIBRARY_NO_ERROR;
 }
 
@@ -403,7 +398,6 @@ EXTERN_C DLLEXPORT int GitAddRemote(WolframLibraryData libData, MLINK lnk)
 	MLString remoteName(lnk);
 	MLString uri(lnk);
 	git_remote* remote;
-	bool success = false;
 	int validName = 0;
 
 	git_error_clear();
@@ -435,7 +429,6 @@ EXTERN_C DLLEXPORT int GitDeleteRemote(WolframLibraryData libData, MLINK lnk)
 	GitLinkRepository repo(lnk);
 	MLString remoteName(lnk);
 	git_remote* remote = NULL;
-	bool success = false;
 
 	if (!repo.isValid())
 		repo.mlHandleError(libData, "GitDeleteRemote");

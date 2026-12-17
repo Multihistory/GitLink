@@ -17,13 +17,6 @@
 #include "Message.h"
 #include "Signature.h"
 
-// The message of the last libgit2 error, or fallback if the last failure didn't come from libgit2
-static const char* gitErrorMessage(const char* fallback)
-{
-	const git_error* error = git_error_last();
-	return (error != NULL && error->klass != GIT_ERROR_NONE && error->message != NULL) ? error->message : fallback;
-}
-
 EXTERN_C DLLEXPORT int GitCreateBranch(WolframLibraryData libData, MLINK lnk)
 {
 	long argCount;
@@ -252,13 +245,16 @@ EXTERN_C DLLEXPORT int GitCreateTag(WolframLibraryData libData, MLINK lnk)
 		git_object* obj = NULL;
 
 		git_error_clear();
-		if ((const git_signature*) signature == NULL)
+		if (!signature.isValid())
 		{
-			if (signatureExpr.testSymbol("Automatic") || signatureExpr.testSymbol("None") ||
-					(signatureExpr.isList() && signatureExpr.length() == 0))
+			// An explicitly given signature is never replaced by the default identity.
+			if (Signature::isDefaultSpec(signatureExpr))
 				err = Message::NoDefaultUserName;
 			else
-				errParam = "the signature is invalid";
+			{
+				err = Message::BadSignature;
+				errParam = "Signature";
+			}
 		}
 		else if ((commit.object() != NULL) ? git_object_dup(&obj, commit.object()) != 0 :
 					git_object_lookup(&obj, repo.repo(), commit.oid(), GIT_OBJECT_ANY) != 0)

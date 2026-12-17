@@ -5,9 +5,9 @@
 #include "MLHelper.h"
 
 MLExpr::MLExpr(MLINK lnk)
-	: str_(NULL)
+	: loopbackLink_(NULL)
+	, str_(NULL)
 	, len_(0)
-	, loopbackLink_(NULL)
 {
 	int err;
 	if (lnk)
@@ -42,8 +42,8 @@ MLExpr::MLExpr(MLEnvironment mle, ConstructType type, const char* str)
 }
 
 MLExpr::MLExpr(const MLExpr& expr)
-	: str_(NULL)
-	, loopbackLink_(NULL)
+	: loopbackLink_(NULL)
+	, str_(NULL)
 	, len_(0)
 {
 	int err;
@@ -55,8 +55,8 @@ MLExpr::MLExpr(const MLExpr& expr)
 }
 
 MLExpr::MLExpr(MLExpr&& expr)
-	: str_(expr.str_)
-	, loopbackLink_(expr.loopbackLink_)
+	: loopbackLink_(expr.loopbackLink_)
+	, str_(expr.str_)
 	, len_(expr.len_)
 {
 	expr.str_ = NULL;
