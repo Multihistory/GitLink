@@ -46,7 +46,11 @@ Linux-x86-64)
   image="wolframresearch/wolframengine:${version}"
   docker pull --quiet "${image}"
   installation="$(docker run --rm --entrypoint /bin/sh "${image}" -c \
-    'dirname "$(dirname "$(dirname "$(ls -d /usr/local/Wolfram/*/*/SystemFiles/IncludeFiles/C | head -n 1)")")")')"
+    'ls -d /usr/local/Wolfram/*/*/SystemFiles/IncludeFiles/C | head -n 1 | sed "s|/SystemFiles/IncludeFiles/C\$||"')"
+  if [[ -z "${installation}" ]]; then
+    echo "Could not find a Wolfram installation in ${image}." >&2
+    exit 1
+  fi
   echo "Wolfram installation in ${image}: ${installation}"
   container="$(docker create "${image}")"
   mkdir -p "${work}/installation/SystemFiles/IncludeFiles" "$(dirname "${work}/installation/${compilerAdditions}")"
