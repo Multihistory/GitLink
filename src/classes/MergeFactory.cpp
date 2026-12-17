@@ -21,6 +21,32 @@
 #include "GitTree.h"
 #include "Message.h"
 
+// Adds the flags of a "MergeStrategy" value to mergeFlags
+static void addMergeStrategy(const MLExpr& strategy, int& mergeFlags)
+{
+	if (!strategy.isString())
+		return;
+	const char* value = strategy.asString(); // lives as long as strategy
+	if (strcmp(value, "Merge") == 0)
+		mergeFlags |= GIT_MERGE_FILE_STYLE_MERGE;
+	else if (strcmp(value, "Diff3") == 0)
+		mergeFlags |= GIT_MERGE_FILE_STYLE_DIFF3;
+	else if (strcmp(value, "ZDiff3") == 0)
+		mergeFlags |= GIT_MERGE_FILE_STYLE_ZDIFF3;
+	else if (strcmp(value, "SimplifiedDiff") == 0)
+		mergeFlags |= GIT_MERGE_FILE_SIMPLIFY_ALNUM;
+	else if (strcmp(value, "IgnoreWhitespace") == 0)
+		mergeFlags |= GIT_MERGE_FILE_IGNORE_WHITESPACE;
+	else if (strcmp(value, "IgnoreWhitespaceChange") == 0)
+		mergeFlags |= GIT_MERGE_FILE_IGNORE_WHITESPACE_CHANGE;
+	else if (strcmp(value, "IgnoreWhitespaceEndOfLine") == 0)
+		mergeFlags |= GIT_MERGE_FILE_IGNORE_WHITESPACE_EOL;
+	else if (strcmp(value, "Patience") == 0)
+		mergeFlags |= GIT_MERGE_FILE_DIFF_PATIENCE;
+	else if (strcmp(value, "Minimal") == 0)
+		mergeFlags |= GIT_MERGE_FILE_DIFF_MINIMAL;
+}
+
 bool MergeFactory::initialize(MergeFactoryMergeType mergeType)
 {
 	if (!repo_.isValid())
@@ -29,9 +55,9 @@ bool MergeFactory::initialize(MergeFactoryMergeType mergeType)
 		return false;
 	}
 
-	if (argv_.length() < 8)
+	if (argv_.length() < 9)
 	{
-		resultFailureType_ = "InvalidSource";
+		resultFailureType_ = "InvalidArguments";
 		return false;
 	}
 
@@ -92,31 +118,16 @@ bool MergeFactory::initialize(MergeFactoryMergeType mergeType)
 	allowFastForward_ = argv_.part(7).testSymbol("True");
 	allowIndexChanges_ = argv_.part(8).testSymbol("True");
 
-	// Arg 9: MergeStrategy
+	// Arg 9: MergeStrategy, a string or a list of strings
 	mergeFlags_ = GIT_MERGE_FILE_DEFAULT;
-	for (int i = 1; i < argv_.part(9).length(); i++)
+	MLExpr strategies = argv_.part(9);
+	if (strategies.isList())
 	{
-		if (argv_.part(9).part(i).isString())
-		{
-			const char* value = argv_.part(9).part(i).asString();
-			if (strcmp(value, "Merge") == 0)
-				mergeFlags_ |= GIT_MERGE_FILE_STYLE_MERGE;
-			else if (strcmp(value, "Diff3") == 0)
-				mergeFlags_ |= GIT_MERGE_FILE_STYLE_DIFF3;
-			else if (strcmp(value, "SimplifiedDiff") == 0)
-				mergeFlags_ |= GIT_MERGE_FILE_SIMPLIFY_ALNUM;
-			else if (strcmp(value, "IgnoreWhitespace") == 0)
-				mergeFlags_ |= GIT_MERGE_FILE_IGNORE_WHITESPACE;
-			else if (strcmp(value, "IgnoreWhitespaceChange") == 0)
-				mergeFlags_ |= GIT_MERGE_FILE_IGNORE_WHITESPACE_CHANGE;
-			else if (strcmp(value, "IgnoreWhitespaceEndOfLine") == 0)
-				mergeFlags_ |= GIT_MERGE_FILE_IGNORE_WHITESPACE_EOL;
-			else if (strcmp(value, "Patience") == 0)
-				mergeFlags_ |= GIT_MERGE_FILE_DIFF_PATIENCE;
-			else if (strcmp(value, "Minimal") == 0)
-				mergeFlags_ |= GIT_MERGE_FILE_DIFF_MINIMAL;
-		}
+		for (int i = 1; i <= strategies.length(); i++)
+			addMergeStrategy(strategies.part(i), mergeFlags_);
 	}
+	else
+		addMergeStrategy(strategies, mergeFlags_);
 
 	return true;
 }
@@ -138,7 +149,7 @@ void MergeFactory::write(MLINK lnk)
 	else
 	{
 		MLPutFunction(lnk, "Failure", 2);
-		MLPutString(lnk, resultFailureType_);
+		MLPutString(lnk, resultFailureType_ ? resultFailureType_ : "GitWriteFailed");
 		if (resultFailureData_.isNull())
 			MLPutFunction(lnk, "Association", 0);
 		else
@@ -158,64 +169,85 @@ void MergeFactory::doMerge(WolframLibraryData libData)
 		return;
 	}
 
+	git_repository* repo = repo_.repo();
 	git_tree* workingTree = NULL;
 	git_index* workingIndex = NULL;
-	git_tree* ancestorTree = ancestorCopyTree_();
 	git_merge_options opts;
 	MLExpr remainingConflicts;
-	bool indexWriteFailed;
-	bool mergeFailed;
+	bool baseFailed = false;
+	bool mergeFailed = false;
+	bool indexWriteFailed = false;
+	std::vector<git_oid> mergedOids; // the heads merged so far
 
-	git_merge_init_options(&opts, GIT_MERGE_OPTIONS_VERSION);
+	git_merge_options_init(&opts, GIT_MERGE_OPTIONS_VERSION);
 	opts.file_flags = (git_merge_file_flag_t) mergeFlags_;
 //	opts.tree_flags = GIT_MERGE_TREE_FIND_RENAMES; // hmm...this just seems hopelessly broken in libgit2 0.23.x (?!  STASHLINK-107)
 
-	if (ancestorTree == NULL)
-	{
-		// with the error-checking that's already happened, this should be impossible
-		resultFailureType_ = "InvalidSource";
-		return;
-	}
-
 	for (GitLinkCommit& c : strippedMergeSources_)
 	{
-		git_tree* incomingTree = c.copyTree();
-
 		// exit early first time through
-		if (!workingTree)
+		if (mergedOids.empty())
 		{
-			workingTree = incomingTree;
+			mergedOids.push_back(*c.oid());
 			continue;
 		}
 
-		// merge the trees
 		if (workingIndex)
-			git_index_free(workingIndex);	
-		mergeFailed = git_merge_trees(&workingIndex, repo_.repo(), ancestorTree, workingTree, incomingTree, &opts);
-		git_tree_free(incomingTree);
-		git_tree_free(workingTree);
-		workingTree = incomingTree = NULL;
+			git_index_free(workingIndex);
+		workingIndex = NULL;
 
-		remainingConflicts = handleConflicts(libData, workingIndex);
-
-		// serialize the resulting tree and go again
-		git_oid workingTreeOid;
-		indexWriteFailed = (mergeFailed ||
-			git_index_write_tree_to(&workingTreeOid, workingIndex, repo_.repo()) ||
-			git_object_lookup((git_object**) &workingTree, repo_.repo(), &workingTreeOid, GIT_OBJ_TREE));
-
-		if (indexWriteFailed)
+		if (mergedOids.size() == 1)
 		{
-			if (!mergeFailed)
+			// Merging two commits: libgit2 finds the merge base, and builds a virtual one for
+			// criss-cross merges.
+			git_commit* ourCommit = strippedMergeSources_.front().commit();
+			git_commit* theirCommit = c.commit();
+			mergeFailed = (ourCommit == NULL || theirCommit == NULL ||
+				git_merge_commits(&workingIndex, repo, ourCommit, theirCommit, &opts) != 0);
+		}
+		else
+		{
+			// Merging another head into the merge of the previous ones: like git-merge-octopus, use the
+			// merge base of this head and all of the heads merged so far. (A single merge base for all
+			// of the steps makes the heads which forked earlier revert the changes after their fork.)
+			std::vector<git_oid> baseOids(1, *c.oid());
+			baseOids.insert(baseOids.end(), mergedOids.begin(), mergedOids.end());
+			git_oid baseOid;
+			git_tree* baseTree = NULL;
+			git_tree* incomingTree = c.copyTree();
+			if (git_merge_base_many(&baseOid, repo, baseOids.size(), baseOids.data()) == 0)
+				baseTree = GitLinkCommit(repo_, &baseOid).copyTree();
+			baseFailed = (baseTree == NULL);
+			mergeFailed = (baseFailed || incomingTree == NULL || workingTree == NULL ||
+				git_merge_trees(&workingIndex, repo, baseTree, workingTree, incomingTree, &opts) != 0);
+			git_tree_free(baseTree);
+			git_tree_free(incomingTree);
+		}
+		mergedOids.push_back(*c.oid());
+
+		if (mergeFailed)
+		{
+			if (workingIndex)
 				git_index_free(workingIndex);
 			workingIndex = NULL;
 			break;
 		}
+
+		remainingConflicts = handleConflicts(libData, workingIndex);
+		if (remainingConflicts.length() > 0)
+			break;
+
+		// serialize the resulting tree and go again
+		git_oid workingTreeOid;
+		git_tree_free(workingTree);
+		workingTree = NULL;
+		indexWriteFailed = (git_index_write_tree_to(&workingTreeOid, workingIndex, repo) != 0 ||
+			git_tree_lookup(&workingTree, repo, &workingTreeOid) != 0);
+		if (indexWriteFailed)
+			break;
 	}
 
-	git_tree_free(ancestorTree);
-	if (workingTree)
-		git_tree_free(workingTree);
+	git_tree_free(workingTree);
 
 	if (remainingConflicts.length() > 0)
 	{
@@ -228,14 +260,21 @@ void MergeFactory::doMerge(WolframLibraryData libData)
 		failureData.putRule("Conflicts", remainingConflicts);
 		failureData.endFunction();
 	}
+	else if (baseFailed)
+	{
+		// with the error-checking that's already happened, this should be impossible
+		resultFailureType_ = "InvalidSource";
+	}
 	else if (indexWriteFailed || mergeFailed)
 	{
 		resultFailureType_ = "GitWriteFailed";
 	}
 	else if (allowCommit_)
 	{
+		// The parents are the heads which were merged: no duplicates, and no heads which were
+		// fast-forwarded to others.
 		GitTree tree(repo_, workingIndex);
-		GitLinkCommit commit(repo_, tree, mergeSources_, NULL, NULL, commitMessage_.c_str());
+		GitLinkCommit commit(repo_, tree, strippedMergeSources_, NULL, NULL, commitMessage_.c_str());
 		if (commit.isValid())
 		{
 			resultSuccess_ = true;
@@ -246,37 +285,101 @@ void MergeFactory::doMerge(WolframLibraryData libData)
 	}
 	else if (allowIndexChanges_)
 	{
-		// check for changes to existing index
-		if (!git_index_write(workingIndex))
-			resultSuccess_ = true;
-		else
+		// Store the result in the index and the working tree, leaving the commit to the user. That
+		// can only be done for the branch which is checked out, and the result is its commit.
+		// (workingIndex is in memory only, so it can't be written itself.)
+		git_oid headOid;
+		git_checkout_options checkoutOpts;
+		git_checkout_options_init(&checkoutOpts, GIT_CHECKOUT_OPTIONS_VERSION);
+		checkoutOpts.checkout_strategy = GIT_CHECKOUT_SAFE;
+		if (!destIsHead_() || git_repository_is_bare(repo) || git_reference_name_to_id(&headOid, repo, "HEAD") != 0)
+			resultFailureType_ = "MergeNotAllowed";
+		else if (git_checkout_index(repo, workingIndex, &checkoutOpts) != 0)
 			resultFailureType_ = "WorkingTreeConflicts";
+		else
+		{
+			resultSuccess_ = true;
+			git_oid_cpy(&resultOid_, &headOid);
+		}
 	}
 	else
 		resultFailureType_ = "MergeNotAllowed";
 
-	git_index_free(workingIndex);
+	if (workingIndex)
+		git_index_free(workingIndex);
+}
+
+namespace
+{
+	// A copy of one side of a conflict, which stays valid while the index changes
+	struct ConflictSide
+	{
+		bool present = false;
+		git_index_entry entry;
+		std::string path;
+
+		void set(const git_index_entry* e)
+		{
+			present = (e != NULL);
+			if (present)
+			{
+				entry = *e;
+				path = e->path;
+			}
+		}
+
+		const git_index_entry* get()
+		{
+			if (!present)
+				return NULL;
+			entry.path = path.c_str();
+			return &entry;
+		}
+	};
+
+	struct Conflict
+	{
+		ConflictSide ancestor;
+		ConflictSide ours;
+		ConflictSide theirs;
+	};
 }
 
 MLExpr MergeFactory::handleConflicts(WolframLibraryData libData, git_index* index)
 {
-	if (!git_index_has_conflicts(index))
+	if (index == NULL || git_index_has_conflicts(index) <= 0)
 		return MLExpr();
 
-	git_index_conflict_iterator* i;
-	git_index_conflict_iterator_new(&i, index);
-
+	// Collect the conflicts before resolving any of them: resolving a conflict changes the index,
+	// and that invalidates a conflict iterator.
+	std::vector<Conflict> conflicts;
+	git_index_conflict_iterator* i = NULL;
 	const git_index_entry* ancestor;
 	const git_index_entry* ours;
 	const git_index_entry* theirs;
+
+	if (git_index_conflict_iterator_new(&i, index) != 0)
+		return MLExpr();
+	while (!git_index_conflict_next(&ancestor, &ours, &theirs, i))
+	{
+		conflicts.emplace_back();
+		conflicts.back().ancestor.set(ancestor);
+		conflicts.back().ours.set(ours);
+		conflicts.back().theirs.set(theirs);
+	}
+	git_index_conflict_iterator_free(i);
+
 	MLExpr result;
 	MLINK lnk = libData->getMathLink(libData);
 	MLHelper resultHelper(MLLinkEnvironment(lnk), result);
 
 	resultHelper.beginList();
 
-	while (!git_index_conflict_next(&ancestor, &ours, &theirs, i))
+	for (Conflict& conflict : conflicts)
 	{
+		ancestor = conflict.ancestor.get();
+		ours = conflict.ours.get();
+		theirs = conflict.theirs.get();
 		if (!resolveConflictsWithUserFunction_(libData, index, ancestor, ours, theirs))
 		{
 			resultHelper.beginFunction("Association");
@@ -286,7 +389,6 @@ MLExpr MergeFactory::handleConflicts(WolframLibraryData libData, git_index* inde
 			resultHelper.endFunction();
 		}
 	}
-	git_index_conflict_iterator_free(i);
 
 	resultHelper.endList();
 
@@ -331,21 +433,22 @@ bool MergeFactory::resolveConflictsWithUserFunction_(WolframLibraryData libData,
 			}
 	}
 
-	if (!resolvedName.isNull() && !resolvedBlob.isNull())
+	// Any side of the conflict can be missing (deleted, or added on one side only), but all of the
+	// sides have the same path.
+	const git_index_entry* conflictEntry = ours ? ours : (theirs ? theirs : ancestor);
+	if (conflictEntry && !resolvedName.isNull() && !resolvedBlob.isNull())
 	{
 		GitBlob blob(resolvedBlob);
 		if (blob.isValid() && blob.repo().key() == repo_.key())
 		{
+			std::string conflictPath = conflictEntry->path;
 			git_index_entry resolvedEntry;
-			memcpy((void*)&resolvedEntry, (void*)ours, sizeof(resolvedEntry));
+			memcpy((void*)&resolvedEntry, (void*)conflictEntry, sizeof(resolvedEntry));
 			resolvedEntry.path = resolvedName.asString();
 			git_oid_cpy(&resolvedEntry.id, blob.oid());
-			GIT_IDXENTRY_STAGE_SET(&resolvedEntry, 0); // clears conflict in the entry
-			git_index_remove(index, ours->path, git_index_entry_stage(ours));
-			git_index_remove(index, theirs->path, git_index_entry_stage(theirs));
-			git_index_remove(index, ancestor->path, git_index_entry_stage(ancestor));
-			git_index_add(index, &resolvedEntry);
-			return true;
+			GIT_INDEX_ENTRY_STAGE_SET(&resolvedEntry, 0); // clears conflict in the entry
+			return git_index_conflict_remove(index, conflictPath.c_str()) == 0 &&
+				git_index_add(index, &resolvedEntry) == 0;
 		}
 	}
 	return false;
@@ -353,7 +456,6 @@ bool MergeFactory::resolveConflictsWithUserFunction_(WolframLibraryData libData,
 
 void MergeFactory::putConflictData_(MLHelper& helper, const char* input, const git_index_entry* entry)
 {
-	git_blob* blob;
 	std::string key = std::string(input) + "FileName";
 
 	if (entry == NULL)
@@ -367,7 +469,6 @@ void MergeFactory::putConflictData_(MLHelper& helper, const char* input, const g
 	}
 	helper.putRule(key.c_str(), entry->path);	
 
-	git_blob_lookup(&blob, repo_.repo(), &entry->id);
 	key = std::string(input) + "Blob";
 	helper.putRule(key.c_str(), entry->id, repo_);
 }
@@ -376,29 +477,42 @@ bool MergeFactory::buildStrippedMergeSources_()
 {
 	if (!strippedMergeSources_.empty())
 		return true;
-	bool identity = true; // if all of mergeSources_ are identical, succeed in the right way
+
+	// drop duplicate heads, keeping the first one, so that the destination stays first
+	GitLinkCommitDeque uniqueSources;
 	for (GitLinkCommit& i : mergeSources_)
 	{
+		bool isDuplicate = false;
+		for (GitLinkCommit& j : uniqueSources)
+			isDuplicate = isDuplicate || git_oid_equal(i.oid(), j.oid());
+		if (!isDuplicate)
+			uniqueSources.push_back(i);
+	}
+
+	// if all of mergeSources_ are identical, succeed in the right way
+	if (uniqueSources.size() == 1)
+	{
+		resultSuccess_ = true;
+		git_oid_cpy(&resultOid_, uniqueSources.front().oid());
+		return false; // do nothing more...we succeeded
+	}
+
+	for (GitLinkCommit& i : uniqueSources)
+	{
+		// whether i is an ancestor of any of the other heads
 		bool isFFParent = false;
-		for (GitLinkCommit& j : mergeSources_)
+		for (GitLinkCommit& j : uniqueSources)
 		{
 			git_oid mergeBaseOid;
-			if (i == j)
+			if (&i == &j)
 				continue;
-			identity = false;
 			if (!git_merge_base(&mergeBaseOid, repo_.repo(), i.oid(), j.oid()))
-				isFFParent = git_oid_equal(i.oid(), &mergeBaseOid);
+				isFFParent = isFFParent || git_oid_equal(i.oid(), &mergeBaseOid);
 			else
 			{
 				resultFailureType_ = "MergeNotAllowed";
 				return false;
 			}
-		}
-		if (identity)
-		{
-			resultSuccess_ = true;
-			git_oid_cpy(&resultOid_, mergeSources_.front().oid());
-			return false; // do nothing more...we succeeded
 		}
 		if (!isFFParent || !allowFastForward_)
 			strippedMergeSources_.push_back(i);
@@ -406,22 +520,26 @@ bool MergeFactory::buildStrippedMergeSources_()
 	return true;
 }
 
-git_tree* MergeFactory::ancestorCopyTree_()
+bool MergeFactory::destIsHead_() const
 {
-	std::vector<git_oid> oidList;
-	int length = 0;
-	for (const GitLinkCommit& c : strippedMergeSources_)
+	if (dest_ == NULL)
+		return false;
+	MLExpr destExpr = argv_.part(3);
+	if (!destExpr.isString())
+		return false;
+	const char* destName = destExpr.asString(); // lives as long as destExpr
+
+	git_reference* head = NULL;
+	git_reference* destRef = NULL;
+	bool result = false;
+	if (git_repository_head(&head, repo_.repo()) == 0)
 	{
-		oidList.push_back(git_oid());
-		git_oid_cpy(&oidList[length], c.oid());
-		length++;
+		if (strcmp(destName, "HEAD") == 0)
+			result = true;
+		else if (git_reference_dwim(&destRef, repo_.repo(), destName) == 0)
+			result = (strcmp(git_reference_name(destRef), git_reference_name(head)) == 0);
 	}
-
-	git_oid mergeBaseOid;
-	git_tree* returnValue = NULL;
-
-	if (!git_merge_base_many(&mergeBaseOid, repo_.repo(), length, &oidList[0]))
-		returnValue = GitLinkCommit(repo_, &mergeBaseOid).copyTree();
-
-	return returnValue;
+	git_reference_free(destRef);
+	git_reference_free(head);
+	return result;
 }

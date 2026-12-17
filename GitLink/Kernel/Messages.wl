@@ -50,3 +50,4 @@ General::noconfunc = "A git merge failed, and no conflict functions were found t
 General::incompatexprs = "Encountered inconsistent heads `1` while attempting the \"ChooseBothArguments\" merge handler.";
 (* commits-merges *)
 General::badsignature = "The value of the \"`1`\" option is not a valid signature. Use Automatic, the result of GitSignature, or an Association with string values for \"Name\" and \"Email\" and an optional DateObject for \"TimeStamp\".";
+GitMerge::hasconflicts = "The merge has conflicts which could not be resolved.";

@@ -5,6 +5,7 @@
 #include "GitLinkCommit.h"
 #include "MLExpr.h"
 #include <deque>
+#include <string.h>
 
 enum MergeFactoryMergeType
 {
@@ -17,12 +18,13 @@ class MergeFactory : public GitLinkSuperClass
 {
 public:
 	MergeFactory(MLExpr& argv)
-		: repo_(argv.part(1))
-		, argv_(argv)
+		: argv_(argv)
+		, repo_(argv.part(1))
 		, isValid_(false)
 		, dest_(NULL)
 		, resultSuccess_(false)
-	{ };
+		, resultFailureType_(NULL)
+	{ memset(&resultOid_, 0, sizeof(resultOid_)); };
 
 	~MergeFactory()
 	{ delete dest_; };
@@ -61,11 +63,12 @@ private:
 	const char* resultFailureType_;
 	MLExpr resultFailureData_;
 
-	// Builds strippedMergeSources_, which strips sources that can be fast-forwarded
-	// to other sources
+	// Builds strippedMergeSources_, which strips duplicate sources and, if fast-forwarding
+	// is allowed, sources that can be fast-forwarded to other sources
 	bool buildStrippedMergeSources_();
 
-	git_tree* ancestorCopyTree_();
+	// Whether the destination is the branch which is checked out
+	bool destIsHead_() const;
 
 	bool resolveConflictsWithUserFunction_(WolframLibraryData libData, git_index* index,
 		const git_index_entry* ancestor, const git_index_entry* ours, const git_index_entry* theirs);
