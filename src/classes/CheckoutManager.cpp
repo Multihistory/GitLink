@@ -9,6 +9,7 @@
 #include "mathlink.h"
 #include "WolframLibrary.h"
 #include "git2.h"
+#include "git2/sys/errors.h"
 #include "GitLinkRepository.h"
 
 #include "CheckoutManager.h"
@@ -82,7 +83,8 @@ bool CheckoutManager::initCheckout(WolframLibraryData libData, const char* ref, 
 bool CheckoutManager::doCheckout(const GitTree& refTree)
 {
 	git_checkout_options options;
-	git_checkout_init_options(&options, GIT_CHECKOUT_OPTIONS_VERSION);
+	git_checkout_options_init(&options, GIT_CHECKOUT_OPTIONS_VERSION);
+	git_error_clear();
 
 	options.checkout_strategy = GIT_CHECKOUT_FORCE | GIT_CHECKOUT_DISABLE_PATHSPEC_MATCH;
 	populatePaths_(&options.paths);
@@ -95,20 +97,33 @@ bool CheckoutManager::doCheckout(const GitTree& refTree)
 	{
 		freePaths_(&options.paths);
 		errCode_ = Message::CheckoutFailed;
-		errCodeParam_ = strdup(giterr_last()->message);
+		errCodeParam_ = strdup(git_error_last()->message);
 		return false;
 	}
 
 	if (!repo_.setHead(ref_.c_str()))
 	{
-		// I hope this can't happen...this could be pretty disastrous.
-		git_checkout_tree(repo_.repo(), GitTree(repo_, "HEAD"), &options);
+		// e.g., if .git/HEAD.lock exists. Restore the files of HEAD that were checked out above, and report the
+		// failure. With no paths, git_checkout_tree would force the whole working tree back to HEAD, losing any
+		// uncommitted changes.
+		if (options.paths.count > 0)
+			git_checkout_tree(repo_.repo(), GitTree(repo_, "HEAD"), &options);
 		propagateError(repo_);
+		freePaths_(&options.paths);
+		return false;
 	}
 
 	freePaths_(&options.paths);
 
 	return true;
+}
+
+void CheckoutManager::mlHandleError(WolframLibraryData libData, const char* functionName) const
+{
+	if (!repo_.isValid())
+		repo_.mlHandleError(libData, functionName);
+	else
+		GitLinkSuperClass::mlHandleError(libData, functionName);
 }
 
 void CheckoutManager::populatePaths_(git_strarray* strarray) const
@@ -123,9 +138,8 @@ void CheckoutManager::populatePaths_(git_strarray* strarray) const
 
 void CheckoutManager::freePaths_(git_strarray* strarray) const
 {
-	if (strarray->count > 0)
-	{
-		free((void*)strarray->strings);
-		strarray->count = 0;
-	}
+	// populatePaths_ allocates strings even if there are no paths
+	free((void*)strarray->strings);
+	strarray->strings = NULL;
+	strarray->count = 0;
 }

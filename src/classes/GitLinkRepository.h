@@ -31,6 +31,7 @@ public:
 
 	~GitLinkRepository();
 
+	void mlHandleError(WolframLibraryData libData, const char* functionName) const override;
 
 
 	bool isValid() const { return repo_ != NULL; };
@@ -60,27 +61,21 @@ public:
 
 	git_revwalk* revWalker() const;
 
-	static int AcquireCredsCallBack(git_cred** cred,const char* url,const char *username,unsigned int allowed_types, void* payload);
+	GitLinkRepository(const GitLinkRepository&) = delete;
+	GitLinkRepository& operator=(const GitLinkRepository&) = delete;
 
 private:
 	git_repository* repo_;
 	mutable Signature* committer_;
 	std::string key_;
-	char* remoteName_;
 	mutable git_revwalk* revWalker_ = NULL;
-
-	GitLinkRepository(const GitLinkRepository& repo) { };
+	/// The path of a repo that libgit2 didn't open because another user owns it, for General::notowner
+	std::string notOwnerPath_;
 
 	void openCachedRepo_();
-	bool setRemote_(WolframLibraryData libData, const char* remoteName, const char* privateKeyFile);
-	bool connectRemote_(git_direction direction);
 	void writeConflictList_(MLHelper& helper) const;
 	void writeBranchList_(MLHelper& helper, git_branch_t flag) const;
 	void writeTagList_(MLHelper& helper) const;
-
-
-	static int pushCallBack_(const char* ref, const char* msg, void* data);
-
 };
 
 #endif // GitLinkRepository_h_

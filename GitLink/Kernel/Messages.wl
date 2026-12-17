@@ -48,3 +48,6 @@ GitPull::noupstream = "GitPull failed to work because no upstream branch is defi
 General::noancfile = "GitLink could not determine an ancestor file for resolving conflicts while merging.";
 General::noconfunc = "A git merge failed, and no conflict functions were found to address the failure.";
 General::incompatexprs = "Encountered inconsistent heads `1` while attempting the \"ChooseBothArguments\" merge handler.";
+
+(* remote *)
+General::notowner = "GitLink can't open the repository at \"`1`\" because it is owned by another user. If you trust it, add it to git's safe.directory setting, e.g., with 'git config --global --add safe.directory <path>'.";
