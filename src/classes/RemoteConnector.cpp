@@ -247,16 +247,43 @@ void RemoteConnector::explainFailure_()
 		git_error_set_str(GIT_ERROR_HTTP, httpAuthFailure_.c_str());
 }
 
-/// Why GitLink can't authenticate with an HTTP(S) remote: it can only use the credentials in the URL (username is
-/// the user name in it, if any). Doesn't show the URL, which may contain a password.
-static const char* HttpAuthFailure(const char* username)
+/// Whether url has a password in it (scheme://user:password@host/...). libgit2 gives the credentials callback the URL
+/// with the credentials in it, and only a URL with a password has credentials that the remote can reject: with a
+/// user name alone, it sends an empty password (or, with WinHTTP, nothing).
+static bool UrlHasPassword(const char* url)
 {
-	if (username != NULL && *username != '\0')
-		return "the remote rejected the credentials in its URL";
-	return "the remote requires authentication, and GitLink can't ask for a user name or password. Use an SSH URL "
-		"instead, with a key in ssh-agent or $GitCredentialsFile. A user name and an access token can also be put in "
-		"the URL (https://user:token@host/...), but the token is then stored in plain text in the repository's "
-		".git/config and shown by GitProperties, so give it as few permissions as possible";
+	const char* authority = (url != NULL) ? strstr(url, "://") : NULL;
+	if (authority == NULL)
+		return false;
+	authority += 3;
+	std::string userInfo(authority, strcspn(authority, "/?#"));
+	size_t at = userInfo.rfind('@');
+	return at != std::string::npos && userInfo.find(':') < at;
+}
+
+/// Why GitLink can't authenticate with an HTTP(S) remote: it can only use the credentials in the URL, and on Windows
+/// the current user's for sites in the zones that libgit2 allows (windowsSignInDeclined if it didn't for this one).
+/// Doesn't show the URL, which may contain a password.
+static std::string HttpAuthFailure(const char* url, bool windowsSignInDeclined)
+{
+	static const char windowsSignIn[] = "GitLink signs in as the current Windows user (NTLM or Negotiate) only to "
+		"sites in the Local intranet or Trusted sites security zone (Internet Options > Security)";
+	if (UrlHasPassword(url))
+	{
+		std::string message = "the remote rejected the credentials in its URL";
+		if (windowsSignInDeclined)
+			message += std::string(", and ") + windowsSignIn;
+		return message;
+	}
+
+	std::string message = "the remote requires authentication, and GitLink can't ask for a user name or password. ";
+	if (windowsSignInDeclined)
+		message += std::string(windowsSignIn) + ": add the site to one of these zones, or use";
+	else
+		message += "Use";
+	return message + " an SSH URL instead, with a key in ssh-agent or $GitCredentialsFile. A user name and an access "
+		"token can also be put in the URL (https://user:token@host/...), but the token is then stored in plain text in "
+		"the repository's .git/config and shown by GitProperties, so give it as few permissions as possible";
 }
 
 // A credentials callback must either create a credential and return 0, or return an error (or
@@ -282,12 +309,12 @@ int RemoteConnector::AcquireCredsCallback(git_credential** cred, const char* url
 	{
 		connector->triedDefaultCredentials_ = true;
 		if (http)
-			connector->httpAuthFailure_ = HttpAuthFailure(username);
+			connector->httpAuthFailure_ = HttpAuthFailure(url, true);
 		return GIT_PASSTHROUGH;
 	}
 
 	if (http)
-		git_error_set_str(GIT_ERROR_HTTP, HttpAuthFailure(username));
+		git_error_set_str(GIT_ERROR_HTTP, HttpAuthFailure(url, false).c_str());
 	else
 		git_error_set_str(GIT_ERROR_SSH, "the SSH server doesn't accept public key authentication, which is the "
 			"only kind GitLink supports");
