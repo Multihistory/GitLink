@@ -626,7 +626,10 @@ GitCommit[repo_GitRepo, log_String, tree_, parents_List, opts:OptionsPattern[]] 
 					None,
 				indexTree === resolvedTree && isHeadBranch[repo, parents[[1]]],
 					"MoveHeadBranch",
-				indexTree === resolvedTree && ToGitObject[repo, parents[[1]]] === ToGitObject[repo, "HEAD"], (* detached *)
+				(* HEAD's commit, as "HEAD" when HEAD is detached, as a SHA or as another reference, but not as a local
+				   branch, which is moved as with any other tree (it didn't move, and HEAD was detached onto the commit) *)
+				indexTree === resolvedTree && ToGitObject[repo, parents[[1]]] === ToGitObject[repo, "HEAD"] &&
+						!TrueQ[GitBranchQ[repo, parents[[1]]]],
 					"SetHead",
 				isHeadBranch[repo, parents[[1]]],
 					"RelocateHeadBranch",

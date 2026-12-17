@@ -754,13 +754,14 @@ VerificationTest[
 ]
 
 
-(* Only a commit which goes on HEAD ends a cherry-pick: not a commit on another branch at HEAD's commit, a commit with HEAD's
-   SHA as its parent (which moves no branch), or a commit on HEAD whose checkout fails. They removed CHERRY_PICK_HEAD and
-   MERGE_MSG, so that git cherry-pick --continue failed, and a later git commit didn't get the author of the picked commit.
-   The files are restored after each commit, so that each one is checked by itself. *)
+(* Only a commit which goes on HEAD ends a cherry-pick: not a commit on another branch at HEAD's commit (with the index's tree
+   too, which detached HEAD onto the commit, and didn't move the branch), a commit with HEAD's SHA as its parent and another
+   tree (which moves no branch), or a commit on HEAD whose checkout fails. They removed CHERRY_PICK_HEAD and MERGE_MSG, so
+   that git cherry-pick --continue failed, and a later git commit didn't get the author of the picked commit. The files are
+   restored after each commit, so that each one is checked by itself. *)
 VerificationTest[
 	withRepo[
-		Module[{m0, picked, gitFile, saved, restore, state, other, onSHA, c1},
+		Module[{m0, picked, gitFile, saved, restore, state, other, side, onSHA, c1},
 			gitFile[name_] := FileNameJoin[{$Repo["GitDirectory"], name}];
 			restore[] := (KeyValueMap[Export[gitFile[#1], #2, "String"]&, saved]; GitLink`Private`FlushRepoPropertiesCache[]);
 			state[] := (GitLink`Private`FlushRepoPropertiesCache[];
@@ -768,6 +769,7 @@ VerificationTest[
 			writeFile["a", "a0"];
 			m0 = GitCommit[$Repo, "m0"];
 			GitCreateBranch[$Repo, "other", m0];
+			GitCreateBranch[$Repo, "side", m0];
 			picked = commit[<|"a" -> "a0", "c" -> "c1"|>, {m0}, "AuthorSignature" -> <|"Name" -> "Picker", "Email" -> "picker@example.com"|>];
 			{
 				GitCherryPick[$Repo, picked, "master"],
@@ -775,6 +777,11 @@ VerificationTest[
 				state[],
 				other = GitCommit[$Repo, "on other", tree[<|"a" -> "other"|>], {"other"}];
 				{other["Parents"] === {m0}, ToGitObject[$Repo, "other"] === other, ToGitObject[$Repo, "HEAD"] === m0},
+				state[],
+				restore[];
+				side = GitCommit[$Repo, "on side, with the index's tree", Automatic, {"side"}];
+				{side["Parents"] === {m0}, files[side], ToGitObject[$Repo, "side"] === side, ToGitObject[$Repo, "HEAD"] === m0,
+					GitProperties[$Repo, "HeadBranch"]},
 				state[],
 				restore[];
 				onSHA = GitCommit[$Repo, "on HEAD's SHA", tree[<|"a" -> "sha"|>], {GitSHA[m0]}];
@@ -792,7 +799,8 @@ VerificationTest[
 			}
 		]]
 	,
-	{True, {"CherryPick", {True, True}}, {True, True, True}, {"CherryPick", {True, True}}, {True, True, "master"},
+	{True, {"CherryPick", {True, True}}, {True, True, True}, {"CherryPick", {True, True}},
+		{True, <|"a" -> "a0", "c" -> "c1"|>, True, True, "master"}, {"CherryPick", {True, True}}, {True, True, "master"},
 		{"CherryPick", {True, True}}, $Failed, {True, "c1"}, {"CherryPick", {True, True}},
 		{<|"a" -> "a0", "c" -> "c1"|>, True, True}, {"None", {False, False}}}
 	,
@@ -805,7 +813,7 @@ VerificationTest[
 (* The same for the files that git merge --squash leaves *)
 VerificationTest[
 	withRepo[
-		Module[{c0, gitFile, restore, stateFiles, c1},
+		Module[{c0, gitFile, restore, stateFiles, side, c1},
 			gitFile[name_] := FileNameJoin[{$Repo["GitDirectory"], name}];
 			restore[] := (
 				Export[gitFile["SQUASH_MSG"], "Squashed commit of the following:\n", "Text"];
@@ -815,10 +823,16 @@ VerificationTest[
 			writeFile["a", "a0"];
 			c0 = GitCommit[$Repo, "c0"];
 			GitCreateBranch[$Repo, "other", c0];
+			GitCreateBranch[$Repo, "side", c0];
 			writeFile["a", "a1"];
 			restore[];
 			{
 				GitCommit[$Repo, "on other", tree[<|"a" -> "other"|>], {"other"}]["Parents"] === {c0},
+				stateFiles[],
+				restore[];
+				side = GitCommit[$Repo, "on side, with the index's tree", Automatic, {"side"}];
+				{side["Parents"] === {c0}, ToGitObject[$Repo, "side"] === side, ToGitObject[$Repo, "HEAD"] === c0,
+					GitProperties[$Repo, "HeadBranch"]},
 				stateFiles[],
 				restore[];
 				GitCommit[$Repo, "on HEAD's SHA", tree[<|"a" -> "sha"|>], {GitSHA[c0]}]["Parents"] === {c0},
@@ -835,7 +849,8 @@ VerificationTest[
 			}
 		]]
 	,
-	{True, {True, True}, True, {True, True}, $Failed, True, {True, True}, {True, <|"a" -> "a1"|>}, {False, False}}
+	{True, {True, True}, {True, True, True, "master"}, {True, True}, True, {True, True}, $Failed, True, {True, True},
+		{True, <|"a" -> "a1"|>}, {False, False}}
 	,
 	{GitCommit::checkoutconflict}
 	,
@@ -844,12 +859,12 @@ VerificationTest[
 
 
 (* Nor is a commit which doesn't go on HEAD the commit of a merge in progress: it has the parents it is given, and the merge
-   stays. (A commit on another branch at HEAD's commit, or with HEAD's SHA as its parent, got the merged heads as parents, and
-   ended the merge.) A commit on HEAD with a tree other than the index's still is. The files are restored after each commit,
-   so that each one is checked by itself. *)
+   stays. (A commit on another branch at HEAD's commit, also with the index's tree, or with HEAD's SHA as its parent, got the
+   merged heads as parents, and ended the merge.) A commit on HEAD with a tree other than the index's still is. The files are
+   restored after each commit, so that each one is checked by itself. *)
 VerificationTest[
 	withRepo[
-		Module[{c0, feature, c1, gitFile, saved, restore, state, merge},
+		Module[{c0, feature, c1, gitFile, saved, restore, state, side, merge},
 			gitFile[name_] := FileNameJoin[{$Repo["GitDirectory"], name}];
 			restore[] := (KeyValueMap[Export[gitFile[#1], #2, "String"]&, saved]; GitLink`Private`FlushRepoPropertiesCache[]);
 			state[] := (GitLink`Private`FlushRepoPropertiesCache[]; {GitProperties[$Repo, "State"], FileExistsQ[gitFile["MERGE_HEAD"]]});
@@ -860,11 +875,17 @@ VerificationTest[
 			writeFile["g.txt", "g1"];
 			c1 = GitCommit[$Repo, "c1"];
 			GitCreateBranch[$Repo, "other", c1];
+			GitCreateBranch[$Repo, "side", c1];
 			GitMerge[$Repo, "feature", "AllowCommit" -> False, "AllowFastForward" -> False];
 			saved = AssociationMap[ReadString[gitFile[#]]&, Select[{"MERGE_HEAD", "MERGE_MODE", "MERGE_MSG"}, FileExistsQ[gitFile[#]]&]];
 			{
 				state[],
 				GitCommit[$Repo, "on other", tree[<|"f.txt" -> "other"|>], {"other"}]["Parents"] === {c1},
+				state[],
+				restore[];
+				side = GitCommit[$Repo, "on side, with the index's tree", Automatic, {"side"}];
+				{side["Parents"] === {c1}, files[side], ToGitObject[$Repo, "side"] === side, ToGitObject[$Repo, "HEAD"] === c1,
+					GitProperties[$Repo, "HeadBranch"]},
 				state[],
 				restore[];
 				GitCommit[$Repo, "on HEAD's SHA", tree[<|"f.txt" -> "sha"|>], {GitSHA[c1]}]["Parents"] === {c1},
@@ -878,9 +899,61 @@ VerificationTest[
 			}
 		]]
 	,
-	{{"Merge", True}, True, {"Merge", True}, True, {"Merge", True}, {True, True, "master", "h"}, {"None", False}}
+	{{"Merge", True}, True, {"Merge", True}, {True, <|"f.txt" -> "f1", "g.txt" -> "g1"|>, True, True, "master"},
+		{"Merge", True}, True, {"Merge", True}, {True, True, "master", "h"}, {"None", False}}
 	,
 	TestID -> "commits-merges-CommitOffHeadKeepsMerge"
+]
+
+
+(* The same with a detached HEAD, during a cherry-pick (with the files that git cherry-pick leaves): a commit on a branch at
+   HEAD's commit with the index's tree moves that branch, rather than HEAD (and kept the cherry-pick then). A commit on HEAD
+   whose checkout fails gives the commit, with the message of GitCheckoutReference, and HEAD stays. A commit with the index's
+   tree on HEAD ends the cherry-pick, and HEAD stays detached. *)
+VerificationTest[
+	withRepo[
+		Module[{c0, picked, gitFile, restore, state, onFeature, failed, c1},
+			gitFile[name_] := FileNameJoin[{$Repo["GitDirectory"], name}];
+			restore[] := (
+				Export[gitFile["CHERRY_PICK_HEAD"], GitSHA[picked] <> "\n", "Text"];
+				Export[gitFile["MERGE_MSG"], "picked\n", "Text"];
+				GitLink`Private`FlushRepoPropertiesCache[]);
+			state[] := (GitLink`Private`FlushRepoPropertiesCache[];
+				{GitProperties[$Repo, "State"], FileExistsQ /@ gitFile /@ {"CHERRY_PICK_HEAD", "MERGE_MSG"}});
+			writeFile["a", "a0"];
+			c0 = GitCommit[$Repo, "c0"];
+			GitCreateBranch[$Repo, "feature", c0];
+			picked = commit[<|"a" -> "a0", "c" -> "c1"|>, {c0}];
+			GitCheckoutReference[$Repo, GitSHA[c0]];
+			writeFile["c", "c1"];
+			restore[];
+			{
+				GitProperties[$Repo, "DetachedHeadQ"],
+				state[],
+				onFeature = GitCommit[$Repo, "on feature, with the index's tree", Automatic, {"feature"}];
+				{onFeature["Parents"] === {c0}, files[onFeature], ToGitObject[$Repo, "feature"] === onFeature,
+					ToGitObject[$Repo, "HEAD"] === c0, GitProperties[$Repo, "DetachedHeadQ"]},
+				state[],
+				restore[];
+				(* the checkout would overwrite the file which the cherry-pick added *)
+				failed = GitCommit[$Repo, "checkout fails", tree[<|"a" -> "a0", "c" -> "c-other"|>], {"HEAD"}];
+				{failed["Parents"] === {c0}, ToGitObject[$Repo, "HEAD"] === c0, readFile["c"]},
+				state[],
+				restore[];
+				c1 = GitCommit[$Repo, "c1"];
+				{c1["Parents"] === {c0}, files[c1], ToGitObject[$Repo, "HEAD"] === c1, GitProperties[$Repo, "DetachedHeadQ"],
+					ToGitObject[$Repo, "feature"] === onFeature, ToGitObject[$Repo, "master"] === c0},
+				state[]
+			}
+		]]
+	,
+	{True, {"CherryPick", {True, True}}, {True, <|"a" -> "a0", "c" -> "c1"|>, True, True, True},
+		{"CherryPick", {True, True}}, {True, True, "c1"}, {"CherryPick", {True, True}},
+		{True, <|"a" -> "a0", "c" -> "c1"|>, True, True, True, True}, {"None", {False, False}}}
+	,
+	{GitCheckoutReference::checkoutconflict}
+	,
+	TestID -> "commits-merges-CommitOffDetachedHeadKeepsCherryPick"
 ]
 
 
