@@ -53,6 +53,7 @@ private:
 	bool triedKeyFile_ = false;
 	bool skipSshAgent_ = false;
 	std::string rejectedHostKey_;
+	std::string httpAuthFailure_; // why authentication failed, if libgit2 declines to use the default credentials
 	std::string pushRejection_;
 	git_remote* remote_ = NULL;
 	git_remote_callbacks callbacks_;

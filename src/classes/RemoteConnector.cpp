@@ -207,6 +207,7 @@ bool RemoteConnector::connect_(git_direction direction)
 void RemoteConnector::resetAttempt_()
 {
 	triedDefaultCredentials_ = false;
+	httpAuthFailure_.clear();
 	triedSshAgent_ = false;
 	triedKeyFile_ = false;
 	rejectedHostKey_.clear();
@@ -236,6 +237,26 @@ void RemoteConnector::explainFailure_()
 	// libgit2 just says "invalid or unknown remote ssh hostkey"
 	if (!rejectedHostKey_.empty())
 		git_error_set_str(GIT_ERROR_SSH, rejectedHostKey_.c_str());
+
+	// If libgit2 declined to use the default credentials (see AcquireCredsCallback), it just says "request failed
+	// with status code: 401"
+	const git_error* error = git_error_last();
+	static const char unauthorized[] = "request failed with status code: 401";
+	if (!httpAuthFailure_.empty() && error != NULL && error->klass == GIT_ERROR_HTTP && error->message != NULL &&
+			strncmp(error->message, unauthorized, strlen(unauthorized)) == 0)
+		git_error_set_str(GIT_ERROR_HTTP, httpAuthFailure_.c_str());
+}
+
+/// Why GitLink can't authenticate with an HTTP(S) remote: it can only use the credentials in the URL (username is
+/// the user name in it, if any). Doesn't show the URL, which may contain a password.
+static const char* HttpAuthFailure(const char* username)
+{
+	if (username != NULL && *username != '\0')
+		return "the remote rejected the credentials in its URL";
+	return "the remote requires authentication, and GitLink can't ask for a user name or password. Use an SSH URL "
+		"instead, with a key in ssh-agent or $GitCredentialsFile. A user name and an access token can also be put in "
+		"the URL (https://user:token@host/...), but the token is then stored in plain text in the repository's "
+		".git/config and shown by GitProperties, so give it as few permissions as possible";
 }
 
 // A credentials callback must either create a credential and return 0, or return an error (or
@@ -244,6 +265,7 @@ void RemoteConnector::explainFailure_()
 int RemoteConnector::AcquireCredsCallback(git_credential** cred, const char* url, const char* username, unsigned int allowed_types, void* payload)
 {
 	RemoteConnector* connector = static_cast<RemoteConnector*>(payload);
+	bool http = url != NULL && (strncmp(url, "http://", 7) == 0 || strncmp(url, "https://", 8) == 0);
 
 	// SSH asks for the user name first if the URL doesn't have one (ssh://host/path or host:path).
 	if ((allowed_types & GIT_CREDENTIAL_USERNAME) != 0)
@@ -252,20 +274,20 @@ int RemoteConnector::AcquireCredsCallback(git_credential** cred, const char* url
 	if ((allowed_types & GIT_CREDENTIAL_SSH_KEY) != 0)
 		return connector->sshKeyCredentials_(cred, username);
 
-	// e.g., Negotiate (Kerberos) or NTLM authentication with the current user's credentials
+	// Negotiate (Kerberos) or NTLM authentication with the current user's Windows credentials (only WinHTTP
+	// offers it). Leave the decision to libgit2, which only uses them for sites in the Local Machine, Intranet or
+	// Trusted zones: any server that asks for NTLM would get the user's credentials otherwise. If it declines,
+	// the failure is explained (explainFailure_).
 	if ((allowed_types & GIT_CREDENTIAL_DEFAULT) != 0 && !connector->triedDefaultCredentials_)
 	{
 		connector->triedDefaultCredentials_ = true;
-		return git_credential_default_new(cred);
+		if (http)
+			connector->httpAuthFailure_ = HttpAuthFailure(username);
+		return GIT_PASSTHROUGH;
 	}
 
-	// Don't show the URL: it may contain a password.
-	bool http = url != NULL && (strncmp(url, "http://", 7) == 0 || strncmp(url, "https://", 8) == 0);
-	if (http && username != NULL && *username != '\0')
-		git_error_set_str(GIT_ERROR_HTTP, "the remote rejected the credentials in its URL");
-	else if (http)
-		git_error_set_str(GIT_ERROR_HTTP, "the remote requires authentication. GitLink can't ask for a user name and "
-			"password: use an SSH URL, or put the credentials in the URL (https://user:token@host/...)");
+	if (http)
+		git_error_set_str(GIT_ERROR_HTTP, HttpAuthFailure(username));
 	else
 		git_error_set_str(GIT_ERROR_SSH, "the SSH server doesn't accept public key authentication, which is the "
 			"only kind GitLink supports");
