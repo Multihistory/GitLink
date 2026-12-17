@@ -53,6 +53,11 @@ MacOSX-ARM64 | MacOSX-x86-64)
   [[ -n "${minos}" ]] || minos="$(otool -l "${library}" | awk '/LC_VERSION_MIN_MACOSX/ {b = 1} b && $1 == "version" {print $2; exit}')"
   echo "Minimum macOS: ${minos}"
   [[ "${minos}" == "${minimum}" ]] || fail "minimum macOS is ${minos}, not ${minimum}"
+  # Code built for macOS 10.15 or later probes the stack with ___chkstk_darwin, which older systems don't have, so a
+  # dependency built for a newer macOS would keep the library from loading there.
+  if [[ "${systemID}" == MacOSX-x86-64 ]] && nm -m -u "${library}" | grep -v '(weak' | grep -q '___chkstk_darwin'; then
+    fail "imports ___chkstk_darwin, which macOS ${minimum} doesn't have"
+  fi
   otool -L "${library}"
   unexpectedDependencies="$(otool -L "${library}" | tail -n +2 | awk '{print $1}' |
     grep -vE '^(/usr/lib/|/System/Library/Frameworks/|@rpath/mathlink\.framework/|@rpath/gitLink\.dylib$)' || true)"
