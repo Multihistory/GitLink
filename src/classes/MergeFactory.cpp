@@ -283,13 +283,32 @@ void MergeFactory::write(MLINK lnk)
 	}
 }
 
+void MergeFactory::setOperationInProgressFailure_(WolframLibraryData libData)
+{
+	MLHelper failureData(libData->getMathLinkEnvironment(libData), resultFailureData_);
+	resultFailureType_ = "MergeNotAllowed";
+
+	failureData.beginFunction("Association");
+	failureData.putRule("MessageTemplate");
+	failureData.putMessage("GitMerge", "inprogress");
+	failureData.putRule("MessageParameters");
+	failureData.beginList();
+	failureData.putString(RepoStateName(git_repository_state(repo_.repo())));
+	failureData.endList();
+	failureData.endFunction();
+}
+
 void MergeFactory::doMerge(WolframLibraryData libData)
 {
-	// Like git merge, don't merge into the branch which is checked out while a merge (or a cherry-pick, ...) is in
-	// progress: checking out the result would drop it (and the next commit would include its heads).
-	if (destIsHead_() && repo_.operationInProgress())
+	git_repository* repo = repo_.repo();
+
+	// Like git merge, don't merge into the branch which is checked out while a merge is in progress: the checkout of
+	// the result would end it, and drop the heads it merges. (Another operation in progress, like a cherry-pick, is
+	// ended by the checkout as by git checkout, and only an index-only merge is refused then, below. Earlier versions
+	// of GitLink left CHERRY_PICK_HEAD behind after the commit of a cherry-pick.)
+	if (destIsHead_() && git_repository_state(repo) == GIT_REPOSITORY_STATE_MERGE)
 	{
-		resultFailureType_ = "MergeNotAllowed";
+		setOperationInProgressFailure_(libData);
 		return;
 	}
 
@@ -303,7 +322,34 @@ void MergeFactory::doMerge(WolframLibraryData libData)
 		return;
 	}
 
-	git_repository* repo = repo_.repo();
+	// An index-only merge stores the result in the index and the working tree, and leaves the merge in progress,
+	// like git merge --no-commit does, so that the next commit on HEAD is the merge commit (see addMergeHeads). That
+	// can only be done for the branch which is checked out, when no other merge (or the like) is in progress, and the
+	// result is its commit. Like git, refuse if the index has changes (staged files, or conflicts): the merge commit
+	// would include them, and a SAFE checkout can overwrite a staged file. Check all of that before merging, so that
+	// the conflict functions don't run for nothing.
+	bool indexOnly = !allowCommit_ && allowIndexChanges_;
+	git_oid headOid;
+	memset(&headOid, 0, sizeof(headOid));
+	if (indexOnly)
+	{
+		if (!destIsHead_() || git_repository_is_bare(repo) || git_reference_name_to_id(&headOid, repo, "HEAD") != 0)
+		{
+			resultFailureType_ = "MergeNotAllowed";
+			return;
+		}
+		if (repo_.operationInProgress())
+		{
+			setOperationInProgressFailure_(libData);
+			return;
+		}
+		if (indexDiffersFromHead_(headOid))
+		{
+			resultFailureType_ = "IndexConflicts";
+			return;
+		}
+	}
+
 	git_tree* workingTree = NULL;
 	git_index* workingIndex = NULL;
 	git_merge_options opts;
@@ -417,24 +463,14 @@ void MergeFactory::doMerge(WolframLibraryData libData)
 		else
 			resultFailureType_ = "GitWriteFailed";
 	}
-	else if (allowIndexChanges_)
+	else if (indexOnly)
 	{
-		// Store the result in the index and the working tree, and leave the merge in progress, like git
-		// merge --no-commit does, so that the next commit on HEAD is the merge commit (see addMergeHeads).
-		// That can only be done for the branch which is checked out, when no other merge (or the like) is
-		// in progress, and the result is its commit. (workingIndex is in memory only, so it can't be
-		// written itself.) Like git, refuse if the index has changes (staged files, or conflicts): the merge
-		// commit would include them, and a SAFE checkout can overwrite a staged file.
-		git_oid headOid;
+		// Write the merge state, and check out the result (checked above). workingIndex is in memory only, so it
+		// can't be written itself.
 		git_checkout_options checkoutOpts;
 		git_checkout_options_init(&checkoutOpts, GIT_CHECKOUT_OPTIONS_VERSION);
 		checkoutOpts.checkout_strategy = GIT_CHECKOUT_SAFE;
-		if (!destIsHead_() || git_repository_is_bare(repo) || repo_.operationInProgress() ||
-			git_reference_name_to_id(&headOid, repo, "HEAD") != 0)
-			resultFailureType_ = "MergeNotAllowed";
-		else if (indexDiffersFromHead_(headOid))
-			resultFailureType_ = "IndexConflicts";
-		else if (!writeMergeState_(headOid))
+		if (!writeMergeState_(headOid))
 			resultFailureType_ = "GitWriteFailed";
 		else if (git_checkout_index(repo, workingIndex, &checkoutOpts) != 0)
 		{

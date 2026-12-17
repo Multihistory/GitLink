@@ -372,7 +372,8 @@ VerificationTest[
 			}
 		]]
 	,
-	{Failure["WorkingTreeConflicts", <||>], "None", Failure["MergeNotAllowed", <||>], "local change", GitObject, Failure["MergeNotAllowed", <||>], "Merge"}
+	{Failure["WorkingTreeConflicts", <||>], "None", Failure["MergeNotAllowed", <||>], "local change", GitObject,
+		Failure["MergeNotAllowed", <|"MessageTemplate" -> GitMerge::inprogress, "MessageParameters" -> {"Merge"}|>], "Merge"}
 	,
 	TestID -> "commits-merges-AllowIndexChangesFailures"
 ]
@@ -419,6 +420,37 @@ VerificationTest[
 	}
 	,
 	TestID -> "commits-merges-AllowIndexChangesStagedChanges"
+]
+
+
+(* An index-only merge is refused before the merge is done: the conflict functions ran first, for nothing. *)
+VerificationTest[
+	withRepo[
+		Module[{c0, feature, c1, calls = 0, resolve, merge},
+			writeFile["a.txt", "a0"]; writeFile["s.txt", "s0"];
+			c0 = GitCommit[$Repo, "c0"];
+			feature = GitCommit[$Repo, "feature", tree[<|"a.txt" -> "a-feature", "s.txt" -> "s0"|>], {GitSHA[c0]}];
+			writeFile["a.txt", "a-master"];
+			c1 = GitCommit[$Repo, "c1"];
+			GitCreateBranch[$Repo, "other", c1];
+			resolve[conflict_] := (calls++; <|"Blob" -> GitWriteBlob[conflict["Repo"], "resolved"], "FileName" -> conflict["OurFileName"]|>);
+			merge[dest_] := GitMerge[$Repo, feature, dest, "AllowCommit" -> False, "ConflictFunctions" -> <|"a.txt" -> resolve|>];
+			{
+				writeFile["s.txt", "s-staged"];
+				merge["HEAD"],
+				merge["other"],
+				calls,
+				GitReset[$Repo, "s.txt"];
+				merge["HEAD"] === c1,
+				calls,
+				readFile["a.txt"],
+				GitProperties[$Repo, "State"]
+			}
+		]]
+	,
+	{Failure["IndexConflicts", <||>], Failure["MergeNotAllowed", <||>], 0, True, 1, "resolved", "Merge"}
+	,
+	TestID -> "commits-merges-AllowIndexChangesRefusedBeforeMerging"
 ]
 
 
@@ -521,9 +553,41 @@ VerificationTest[
 			}
 		]]
 	,
-	{"Merge", Failure["MergeNotAllowed", <||>], True, True, "Merge", "other", "None"}
+	{"Merge", Failure["MergeNotAllowed", <|"MessageTemplate" -> GitMerge::inprogress, "MessageParameters" -> {"Merge"}|>], True, True, "Merge", "other", "None"}
 	,
 	TestID -> "commits-merges-MergeDuringMerge"
+]
+
+
+(* Another operation in progress, like a cherry-pick, doesn't keep GitMerge from merging into the branch that is checked
+   out: the checkout of the result ends it, as git checkout does. (Earlier versions of GitLink left CHERRY_PICK_HEAD behind
+   after the commit of a cherry-pick, and GitMerge and GitPull then failed.) An index-only merge, whose commit would conclude
+   both, is refused. *)
+VerificationTest[
+	withRepo[
+		Module[{c0, feature, picked, gitFile},
+			gitFile[name_] := FileNameJoin[{$Repo["GitDirectory"], name}];
+			writeFile["f.txt", "f0"];
+			c0 = GitCommit[$Repo, "c0"];
+			feature = GitCommit[$Repo, "feature", tree[<|"f.txt" -> "f1"|>], {GitSHA[c0]}];
+			picked = commit[<|"f.txt" -> "f0", "p.txt" -> "p"|>, {c0}];
+			Export[gitFile["CHERRY_PICK_HEAD"], GitSHA[picked] <> "\n", "Text"];
+			GitLink`Private`FlushRepoPropertiesCache[];
+			{
+				GitProperties[$Repo, "State"],
+				GitMerge[$Repo, feature, "AllowCommit" -> False, "AllowFastForward" -> False],
+				GitMerge[$Repo, feature] === feature,
+				ToGitObject[$Repo, "master"] === feature,
+				readFile["f.txt"],
+				GitProperties[$Repo, "State"],
+				FileExistsQ[gitFile["CHERRY_PICK_HEAD"]]
+			}
+		]]
+	,
+	{"CherryPick", Failure["MergeNotAllowed", <|"MessageTemplate" -> GitMerge::inprogress, "MessageParameters" -> {"CherryPick"}|>],
+		True, True, "f1", "None", False}
+	,
+	TestID -> "commits-merges-MergeDuringCherryPick"
 ]
 
 

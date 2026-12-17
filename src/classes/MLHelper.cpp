@@ -382,49 +382,41 @@ void MLHelper::putRule(const char* key, const git_oid& value, const GitLinkRepos
 	putGitObject(value, repo);
 }
 
+const char* RepoStateName(int state)
+{
+	switch (state)
+	{
+		case GIT_REPOSITORY_STATE_MERGE:
+			return "Merge";
+		case GIT_REPOSITORY_STATE_REVERT:
+		case GIT_REPOSITORY_STATE_REVERT_SEQUENCE:
+			return "Revert";
+		case GIT_REPOSITORY_STATE_CHERRYPICK:
+		case GIT_REPOSITORY_STATE_CHERRYPICK_SEQUENCE:
+			return "CherryPick";
+		case GIT_REPOSITORY_STATE_BISECT:
+			return "Bisect";
+		case GIT_REPOSITORY_STATE_REBASE:
+			return "Rebase";
+		case GIT_REPOSITORY_STATE_REBASE_INTERACTIVE:
+			return "RebaseInteractive";
+		case GIT_REPOSITORY_STATE_REBASE_MERGE:
+			return "RebaseMerge";
+		case GIT_REPOSITORY_STATE_APPLY_MAILBOX:
+			return "ApplyMailbox";
+		case GIT_REPOSITORY_STATE_APPLY_MAILBOX_OR_REBASE:
+			return "ApplyMailboxOrRebase";
+		default:
+			return "None";
+	}
+}
+
 void MLHelper::putRule(const char* key, git_repository_state_t value)
 {
 	MLINK lnk = tmpLinks_.front();
 	MLPutFunction(lnk, "Rule", 2);
 	MLPutGitString(lnk, key);
-
-	const char* state;
-	switch (value)
-	{
-		case GIT_REPOSITORY_STATE_MERGE:
-			state = "Merge";
-			break;
-		case GIT_REPOSITORY_STATE_REVERT:
-		case GIT_REPOSITORY_STATE_REVERT_SEQUENCE:
-			state = "Revert";
-			break;
-		case GIT_REPOSITORY_STATE_CHERRYPICK:
-		case GIT_REPOSITORY_STATE_CHERRYPICK_SEQUENCE:
-			state = "CherryPick";
-			break;
-		case GIT_REPOSITORY_STATE_BISECT:
-			state = "Bisect";
-			break;
-		case GIT_REPOSITORY_STATE_REBASE:
-			state = "Rebase";
-			break;
-		case GIT_REPOSITORY_STATE_REBASE_INTERACTIVE:
-			state = "RebaseInteractive";
-			break;
-		case GIT_REPOSITORY_STATE_REBASE_MERGE:
-			state = "RebaseMerge";
-			break;
-		case GIT_REPOSITORY_STATE_APPLY_MAILBOX:
-			state = "ApplyMailbox";
-			break;
-		case GIT_REPOSITORY_STATE_APPLY_MAILBOX_OR_REBASE:
-			state = "ApplyMailboxOrRebase";
-			break;
-		default:
-			state = "None";
-			break;
-	}
-	MLPutString(lnk, state);
+	MLPutString(lnk, RepoStateName(value));
 	incrementArgumentCount_();
 }
 

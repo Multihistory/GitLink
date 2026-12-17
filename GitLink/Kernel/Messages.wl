@@ -74,3 +74,4 @@ General::badsignature = "The value of the \"`1`\" option is not a valid signatur
 
 (* review fixes, C++ *)
 GitReadBlob::toolarge = "The blob `1` has `2` bytes, which is more than GitReadBlob can read (2147483647 bytes).";
+GitMerge::inprogress = "GitMerge can't merge into the branch that is checked out while the repository's \"State\" is \"`1`\". Finish that operation first (e.g., commit a merge with GitCommit), or abort it (e.g., with git merge --abort).";

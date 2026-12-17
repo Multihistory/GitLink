@@ -177,6 +177,9 @@ inline int MLPutMint(MLINK mlp, mint w)
 
 const char* OtypeToString(git_object_t otype);
 
+/// The name of a git_repository_state (as GitProperties gives the "State"), e.g., "Merge" or "None"
+const char* RepoStateName(int state);
+
 /// The message of the last libgit2 error, or fallback if libgit2 didn't set one (call git_error_clear() before the
 /// operation, so that an earlier error isn't taken for its failure)
 const char* gitErrorMessage(const char* fallback);
