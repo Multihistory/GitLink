@@ -22,11 +22,9 @@ public:
 	/// If the tree can't be read completely, writes nothing and returns false.
 	bool writeContents(MLINK lnk, int depth) const;
 
-	/// Puts the paths which differ between the two trees into paths. Returns false if one of the trees can't be
-	/// read completely; paths then has the differences found in the parts which could be read.
+	/// Puts the paths which differ between the two trees into paths. Returns false, with paths empty and the reason
+	/// in git_error_last(), if one of the trees can't be read completely.
 	bool getDiffPaths(const GitTree& theirTree, PathSet& paths) const;
-	/// Like the above, without saying whether the trees could be read completely.
-	PathSet getDiffPaths(const GitTree& theirTree) const;
 
 	int resetIndexToTreeEntry(git_index* index, const char* filename) const;
 

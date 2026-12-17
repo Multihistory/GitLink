@@ -191,10 +191,16 @@ bool GitTree::getDiffPaths(const GitTree& theirTree, PathSet& files) const
 	files.clear();
 	if (tree_ == NULL || theirTree.tree_ == NULL)
 		return false;
-	// Walk both trees even if one fails, so that the paths found in the parts which could be read are given.
-	bool success = (git_tree_walk(tree_, GIT_TREEWALK_PRE, GitTree::addTreeEntryToMap_, (void*) &ourTreeEntries) == 0);
-	if (git_tree_walk(theirTree.tree_, GIT_TREEWALK_PRE, GitTree::addTreeEntryToMap_, (void*) &theirTreeEntries) != 0)
-		success = false;
+	// Stop at the first failure, so that libgit2's error is the one which says why.
+	if (git_tree_walk(tree_, GIT_TREEWALK_PRE, GitTree::addTreeEntryToMap_, (void*) &ourTreeEntries) != 0 ||
+		git_tree_walk(theirTree.tree_, GIT_TREEWALK_PRE, GitTree::addTreeEntryToMap_, (void*) &theirTreeEntries) != 0)
+	{
+		for (auto& entry : ourTreeEntries)
+			git_tree_entry_free(entry.second);
+		for (auto& entry : theirTreeEntries)
+			git_tree_entry_free(entry.second);
+		return false;
+	}
 
 	for (auto& entry : ourTreeEntries)
 	{
@@ -223,14 +229,7 @@ bool GitTree::getDiffPaths(const GitTree& theirTree, PathSet& files) const
 	// Older libgit2 versions needed the parent directories of files which are only on one side of the
 	// diff, too, for checking out with GIT_CHECKOUT_DISABLE_PATHSPEC_MATCH. libgit2 1.9 doesn't.
 
-	return success;
-}
-
-PathSet GitTree::getDiffPaths(const GitTree& theirTree) const
-{
-	PathSet files;
-	getDiffPaths(theirTree, files);
-	return files;
+	return true;
 }
 
 int GitTree::addTreeEntryToMap_(const char* root, const git_tree_entry* entry, void* payload)

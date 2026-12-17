@@ -61,7 +61,14 @@ bool CheckoutManager::initCheckout(WolframLibraryData libData, const char* ref, 
 		return false;
 	}
 
-	refChangedFiles_ = headTree.getDiffPaths(refTree);
+	// If a tree can't be read (e.g., an object is missing), the files to check out aren't known, so fail rather than
+	// checking out some of them and moving HEAD.
+	git_error_clear();
+	if (!headTree.getDiffPaths(refTree, refChangedFiles_))
+	{
+		setError(Message::CheckoutFailed, gitErrorMessage("a tree could not be read"));
+		return false;
+	}
 	ref_ = ref;
 
 	for (const auto& file : refChangedFiles_)

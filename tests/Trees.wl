@@ -501,6 +501,43 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*A branch whose tree can't be read completely (a subtree object is missing) isn't checked out: HEAD and the working tree are left alone (the files which could be read were checked out, and HEAD was moved). Loose objects are read-only, which keeps Windows from deleting them.*)
+
+
+If[$OperatingSystem =!= "Windows",
+VerificationTest[
+	repo = nestedRepo["checkout-missing-subtree"];
+	GitCreateBranch[repo, "b"];
+	GitCheckoutReference[repo, "b"];
+	writeFile[repo, "a.txt", "a on b"];
+	writeFile[repo, "newdir", "sub", "n.txt", "n"];
+	GitAdd[repo, All];
+	GitCommit[repo, "change a.txt and add newdir"];
+	GitCheckoutReference[repo, "master"];
+	subtreeSHA = GitSHA[ToGitObject[repo, "b:newdir/sub"]];
+	DeleteFile[FileNameJoin[{repo["GitDirectory"], "objects", StringTake[subtreeSHA, 2], StringDrop[subtreeSHA, 2]}]];
+	repo = reopenRepo[repo];
+	head = GitSHA[repo, "HEAD"];
+	args = messageArguments[result = GitCheckoutReference[repo, "b"]];
+	{
+		result,
+		MatchQ[args, {{_String?(StringContainsQ[#, subtreeSHA]&)}}],
+		GitProperties[repo, "HeadBranch"],
+		GitSHA[repo, "HEAD"] === head,
+		readFile[repo, "a.txt"],
+		FileExistsQ[repoFile[repo, "newdir"]],
+		Flatten[Values[GitStatus[repo]]]
+	}
+	,
+	{$Failed, True, "master", True, "a", False, {}}
+	,
+	{GitCheckoutReference::checkoutfailed}
+	,
+	TestID->"trees-index-refs-checkout-missing-subtree"
+]]
+
+
 (* ::Subsection:: *)
 (*GitExpandTree and GitWriteTree*)
 
