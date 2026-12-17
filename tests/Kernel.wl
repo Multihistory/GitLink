@@ -802,6 +802,26 @@ VerificationTest[
 ]
 
 
+(* Parsing evaluates linear syntax with \* outside of strings, which "HeldExpressions" must not do. Linear syntax in
+   strings is read as before. *)
+VerificationTest[
+	Module[{repo = kernelTestClone["read-blob-held-expressions"], read, result},
+		Clear[Global`$heldExpressionsHit];
+		read = GitReadBlob[GitWriteBlob[repo, #], "HeldExpressions"]&;
+		result = {
+			read["f[\"a \\!\\(x\\) b\", \"\\\\!\", g[1]]\nh[2]"],
+			read["f[\\!\\(\\*RowBox[{Global`$heldExpressionsHit = 1; \"x\"}]\\)]"],
+			read["f[\"\\[RawBackslash]\", 1]"],
+			ValueQ[Global`$heldExpressionsHit]};
+		GitClose[repo];
+		result
+	],
+	{{HoldComplete[f["a \!\(x\) b", "\\!", g[1]]], HoldComplete[h[2]]}, $Failed, $Failed, False},
+	{GitReadBlob::linearsyntax, GitReadBlob::linearsyntax},
+	TestID -> "wolfram-language-read-blob-held-expressions-runs-no-code"
+]
+
+
 VerificationTest[
 	Module[{repo = kernelTestClone["history"], result},
 		result = {GitMergeBase[repo, "origin/br2", "origin/subtrees"] === ToGitObject[repo, "origin/subtrees~1"],

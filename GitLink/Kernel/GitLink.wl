@@ -1083,8 +1083,10 @@ With[{readblob = Replace[GL`GitReadBlob[#, blob, Quiet@OptionValue["PathNameHint
 		format === "HeldExpressions",
 			Module[{str},
 				str = ImportString[readblob["ByteString"], "Text", CharacterEncoding->encoding];
-				Replace[ToExpression[str, InputForm, HoldComplete],
-					HoldComplete[args___] :> DeleteCases[Map[HoldComplete, Unevaluated[{args}]], _[Null]]]
+				(* The blob may come from anyone, so parsing it must not run code in it. *)
+				Replace[heldWithoutLinearSyntax[str], {
+					HoldComplete[args___] :> DeleteCases[Map[HoldComplete, Unevaluated[{args}]], _[Null]],
+					_Missing :> (Message[GitReadBlob::linearsyntax, blob]; $Failed)}]
 			],
 		True,
 			Message[GitReadBlob::badformat, format]; $Failed
@@ -1385,19 +1387,11 @@ StandardNotebookBlock[expr_] :=
 
 
 (*
-inertNotebook[str] gives the notebook expression in the notebook file contents str, as importing it in
-StandardNotebookBlock would, but without running any code in it. It gives $Failed if str is not a notebook, and
-Missing["NotInert"] if reading it could run code, rather than only rebuild the notebook from data.
-
-It must be used in StandardNotebookBlock, and its result must not leave it: the values of rules hold code only
-there, and evaluating the notebook outside of it would run that code.
-
-Parsing evaluates linear syntax with \* (\!\(\*...\)) outside of strings, so each \! is replaced with a
-placeholder character before parsing, and restored in strings afterwards. Text which could give a \! or a
-backslash in another way, or which has the placeholder already, is not parsed.
-
-The code which runs in StandardNotebookBlock uses :> rather than -> for rules whose right-hand sides are to be
-evaluated, as Rule holds them there.
+heldWithoutLinearSyntax[text] parses text as ToExpression[text, InputForm, HoldComplete] does, but without running
+any code. Parsing evaluates linear syntax with \* (\!\(\*...\)) outside of strings, so each \! is replaced with
+a placeholder character before parsing, and restored in strings afterwards. It gives Missing["NotInert"] for text
+with a \! outside of strings, or which could give a \! or a backslash in another way, or which has the placeholder
+already.
 *)
 $linearSyntaxStart = FromCharacterCode[16^^F7C1];
 $linearSyntaxPlaceholder = FromCharacterCode[16^^FDD0];
@@ -1405,10 +1399,10 @@ $linearSyntaxUnsafeText = RegularExpression[
 	"(?i)" <> $linearSyntaxStart <> "|" <> $linearSyntaxPlaceholder <>
 	"|\\\\(:f7c1|\\|00f7c1|:fdd0|\\|00fdd0|:005c|\\.5c|\\|00005c|134|\\[RawBackslash\\])"];
 
-inertNotebook[str_String] :=
-	Module[{text = StringReplace[str, "\r\n" -> "\n"] (* as importing does *), held},
+heldWithoutLinearSyntax[text_String] :=
+	Module[{held},
 		If[StringContainsQ[text, $linearSyntaxUnsafeText], Return[Missing["NotInert"]]];
-		held = Quiet[ToExpression[StringReplace[text, "\\!" -> "\\:fdd0"], InputForm, HoldComplete]];
+		held = ToExpression[StringReplace[text, "\\!" -> "\\:fdd0"], InputForm, HoldComplete];
 		If[StringContainsQ[text, "\\!"],
 			(* _String also matches expressions such as String[code], which StringReplace would evaluate. *)
 			held = held /. s_String /; StringQ[Unevaluated[s]] :> With[{restored = StringReplace[s,
@@ -1417,6 +1411,24 @@ inertNotebook[str_String] :=
 			If[!FreeQ[held, s_Symbol /; AtomQ[Unevaluated[s]] &&
 					StringContainsQ[SymbolName[Unevaluated[s]], $linearSyntaxPlaceholder]],
 				Return[Missing["NotInert"]]]];
+		held
+	]
+
+(*
+inertNotebook[str] gives the notebook expression in the notebook file contents str, as importing it in
+StandardNotebookBlock would, but without running any code in it. It gives $Failed if str is not a notebook, and
+Missing["NotInert"] if reading it could run code, rather than only rebuild the notebook from data.
+
+It must be used in StandardNotebookBlock, and its result must not leave it: the values of rules hold code only
+there, and evaluating the notebook outside of it would run that code.
+
+The code which runs in StandardNotebookBlock uses :> rather than -> for rules whose right-hand sides are to be
+evaluated, as Rule holds them there.
+*)
+inertNotebook[str_String] :=
+	Module[{held},
+		held = Quiet[heldWithoutLinearSyntax[StringReplace[str, "\r\n" -> "\n"] (* as importing does *)]];
+		If[MissingQ[held], Return[held]];
 		held = Replace[held, h_HoldComplete :> DeleteCases[h, Null]];
 		Which[
 			!MatchQ[held, HoldComplete[Notebook[_List, ___]]], $Failed,
