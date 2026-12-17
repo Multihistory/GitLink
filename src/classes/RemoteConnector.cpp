@@ -336,6 +336,14 @@ int RemoteConnector::CertificateCheckCallback(git_cert* cert, int valid, const c
 			"this host, connect to it once with ssh or git to add its key, then try again";
 		connector->rejectedHostKey_ = message;
 	}
+	// WinHTTP clears its error before calling this callback, and without a new one it reports "user cancelled
+	// certificate check". libgit2's own HTTP client restores its error and discards this one.
+	if (!valid && cert != NULL && cert->cert_type == GIT_CERT_X509)
+	{
+		std::string message = std::string("the TLS certificate of ") + (host != NULL ? host : "the remote") +
+			" is invalid or not trusted by the system";
+		git_error_set_str(GIT_ERROR_HTTP, message.c_str());
+	}
 	return GIT_PASSTHROUGH;
 }
 

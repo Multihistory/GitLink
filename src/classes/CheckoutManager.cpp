@@ -103,8 +103,11 @@ bool CheckoutManager::doCheckout(const GitTree& refTree)
 
 	if (!repo_.setHead(ref_.c_str()))
 	{
-		// e.g., if .git/HEAD.lock exists. Restore the working tree of HEAD, and report the failure.
-		git_checkout_tree(repo_.repo(), GitTree(repo_, "HEAD"), &options);
+		// e.g., if .git/HEAD.lock exists. Restore the files of HEAD that were checked out above, and report the
+		// failure. With no paths, git_checkout_tree would force the whole working tree back to HEAD, losing any
+		// uncommitted changes.
+		if (options.paths.count > 0)
+			git_checkout_tree(repo_.repo(), GitTree(repo_, "HEAD"), &options);
 		propagateError(repo_);
 		freePaths_(&options.paths);
 		return false;
@@ -113,6 +116,14 @@ bool CheckoutManager::doCheckout(const GitTree& refTree)
 	freePaths_(&options.paths);
 
 	return true;
+}
+
+void CheckoutManager::mlHandleError(WolframLibraryData libData, const char* functionName) const
+{
+	if (!repo_.isValid())
+		repo_.mlHandleError(libData, functionName);
+	else
+		GitLinkSuperClass::mlHandleError(libData, functionName);
 }
 
 void CheckoutManager::populatePaths_(git_strarray* strarray) const

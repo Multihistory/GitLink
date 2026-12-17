@@ -140,12 +140,21 @@ void GitLinkRepository::openCachedRepo_()
 		if (err == GIT_EOWNER)
 		{
 			errCode_ = NotOwnerMessage;
-			errCodeParam_ = strdup(key_.c_str());
+			notOwnerPath_ = key_;
 		}
 		git_repository_free(repo_);
 		repo_ = NULL;
 		key_ = std::string();
 	}			
+}
+
+void GitLinkRepository::mlHandleError(WolframLibraryData libData, const char* functionName) const
+{
+	// Copy the path only when the message is issued: only mlHandleError frees errCodeParam_, and most callers given
+	// an invalid repo only check isValid().
+	if (errCode_ == NotOwnerMessage && errCodeParam_ == NULL)
+		errCodeParam_ = strdup(notOwnerPath_.c_str());
+	GitLinkSuperClass::mlHandleError(libData, functionName);
 }
 
 bool GitLinkRepository::fetch(WolframLibraryData libData, const char* remoteName, const char* privateKeyFile, const MLExpr& prune, const MLExpr& downloadTags)

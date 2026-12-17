@@ -279,6 +279,46 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*A checkout of a commit or branch with the same tree as HEAD, which fails because HEAD can't move, keeps uncommitted changes.*)
+
+
+VerificationTest[
+	GitCreateBranch[$remoteWork, "remotesametree", "HEAD"];
+	With[{
+		lock = FileNameJoin[{$remoteWork["GitDirectory"], "HEAD.lock"}],
+		file = FileNameJoin[{$remoteWorkDir, "README"}]},
+		Module[{original = BinaryReadList[file], dirty, result},
+			WriteString[file, "uncommitted change\n"];
+			Close[file];
+			dirty = ReadString[file];
+			CreateFile[lock];
+			result = {
+				remoteMessages[GitCheckoutReference[$remoteWork, GitSHA[$remoteWork, "HEAD"]]],
+				remoteMessages[GitCheckoutReference[$remoteWork, "remotesametree"]],
+				ReadString[file] === dirty,
+				GitProperties[$remoteWork, "HeadBranch"]
+			};
+			DeleteFile[lock];
+			BinaryWrite[file, original];
+			Close[file];
+			result
+		]
+	],
+	{{$Failed, {{"gitoperationfailed", _String}}}, {$Failed, {{"gitoperationfailed", _String}}}, True, "master"},
+	SameTest -> MatchQ,
+	TestID -> "remote-checkout-head-locked-keeps-changes"
+]
+
+
+VerificationTest[
+	GitDeleteBranch[$remoteWork, "remotesametree"];
+	{GitBranchQ[$remoteWork, "remotesametree"], Union @@ Values[GitStatus[$remoteWork]]},
+	{False, {}},
+	TestID -> "remote-checkout-head-locked-keeps-changes-cleanup"
+]
+
+
 GitClose /@ {$remoteSeed, $remoteBare, $remoteWork};
 Quiet[DeleteDirectory[$remoteTestDir, DeleteContents -> True]];
 
