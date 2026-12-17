@@ -1387,6 +1387,9 @@ inertNotebook[str] gives the notebook expression in the notebook file contents s
 StandardNotebookBlock would, but without running any code in it. It gives $Failed if str is not a notebook, and
 Missing["NotInert"] if reading it could run code, rather than only rebuild the notebook from data.
 
+It must be used in StandardNotebookBlock, and its result must not leave it: the values of rules hold code only
+there, and evaluating the notebook outside of it would run that code.
+
 Parsing evaluates linear syntax with \* (\!\(\*...\)) outside of strings, so each \! is replaced with a
 placeholder character before parsing, and restored in strings afterwards. Text which could give a \! or a
 backslash in another way, or which has the placeholder already, is not parsed.
@@ -1405,7 +1408,8 @@ inertNotebook[str_String] :=
 		If[StringContainsQ[text, $linearSyntaxUnsafeText], Return[Missing["NotInert"]]];
 		held = Quiet[ToExpression[StringReplace[text, "\\!" -> "\\:fdd0"], InputForm, HoldComplete]];
 		If[StringContainsQ[text, "\\!"],
-			held = held /. s_String :> With[{restored = StringReplace[s,
+			(* _String also matches expressions such as String[code], which StringReplace would evaluate. *)
+			held = held /. s_String /; StringQ[Unevaluated[s]] :> With[{restored = StringReplace[s,
 				{"\\:fdd0" :> "\\!", $linearSyntaxPlaceholder :> $linearSyntaxStart}]}, restored /; True];
 			(* a \! outside of strings, which ends up in a symbol *)
 			If[!FreeQ[held, s_Symbol /; AtomQ[Unevaluated[s]] &&
@@ -1476,24 +1480,30 @@ evaluatedParts[HoldComplete[Association[args___]]] := HoldComplete /@ Unevaluate
 evaluatedParts[HoldComplete[(Rule | RuleDelayed)[lhs_, rest___]]] :=
 	If[MatchQ[Unevaluated[lhs], CharacterEncoding | LinkProtocol | _CompressedData | _Rule | _RuleDelayed],
 		HoldComplete /@ Unevaluated[{lhs, rest}],
-		heldParts[{HoldComplete[lhs]}, HoldComplete /@ Unevaluated[{rest}], _Evaluate]];
-(* The same goes for the first argument of other heads which hold the rest of their arguments. A Sequence in the
-   first argument of a head which holds only that one would take the rest of its arguments out of it. *)
+		heldParts[{HoldComplete[lhs]}, HoldComplete /@ Unevaluated[{rest}]]];
+(* The same goes for the first argument of other heads which hold the rest of their arguments, if it is a rule or
+   CompressedData, which might evaluate to one. A Sequence in the first argument of a head which holds only that
+   one would take the rest of its arguments out of it. *)
 evaluatedParts[HoldComplete[head_Symbol[args___]]] /; AtomQ[Unevaluated[head]] && inertHeadQ[head] :=
 	With[{parts = HoldComplete /@ Unevaluated[{args}], attributes = Attributes[head]},
 		With[{first = Take[parts, Min[1, Length[parts]]], rest = Drop[parts, Min[1, Length[parts]]]},
 			Which[
 				MemberQ[attributes, HoldAllComplete], {},
-				MemberQ[attributes, HoldAll], heldParts[{}, parts, _Evaluate],
-				MemberQ[attributes, HoldFirst], heldParts[rest, first, _Evaluate | _Sequence],
-				MemberQ[attributes, HoldRest] && !MatchQ[first, {HoldComplete[_Rule | _RuleDelayed]}],
-					heldParts[first, rest, _Evaluate],
+				MemberQ[attributes, HoldAll], heldParts[{}, parts],
+				MemberQ[attributes, HoldFirst],
+					If[MatchQ[first, {HoldComplete[_Sequence]}], $Failed, heldParts[rest, first]],
+				MemberQ[attributes, HoldRest] && !MatchQ[first, {HoldComplete[_Rule | _RuleDelayed | _CompressedData]}],
+					heldParts[first, rest],
 				True, parts
 			]]];
 evaluatedParts[_] := $Failed;
 
-(* Evaluate takes effect in arguments which are held, unless they are held completely. *)
-heldParts[evaluated_List, held_List, unsafe_] := If[MemberQ[held, HoldComplete[unsafe]], $Failed, evaluated];
+(* Evaluate takes effect in arguments which are held, unless they are held completely. So does an Evaluate which a
+   Sequence splices into them, once the expression is evaluated again after a change, as NotebookMerge3 makes.
+   Unevaluated, and a Sequence in a Sequence, are not expected there either. *)
+heldParts[evaluated_List, held_List] :=
+	If[MemberQ[held, HoldComplete[_Evaluate | _Unevaluated | Sequence[___, _Evaluate | _Unevaluated | _Sequence, ___]]],
+		$Failed, evaluated];
 
 (* The heads in $inertNotebookHeads have no definitions, but check that none were given to them. *)
 SetAttributes[inertHeadQ, HoldAllComplete];

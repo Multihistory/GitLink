@@ -259,28 +259,78 @@ VerificationTest[
 
 
 (* ::Text:: *)
-(*A notebook is read only if that can't run code: code in a cell or at the top level, in CompressedData, in linear syntax (which parsing evaluates), in Evaluate in a held argument, in a CharacterEncoding setting (which StandardNotebookBlock evaluates), after a rule which NotebookMerge3 deletes, in the value of a symbol, or in an expression whose head is the head of an atom.*)
+(*Nor does it merge a notebook whose code is held only by an argument after one which NotebookMerge3 deletes, which here is an ImageSizeCache rule in CompressedData, in a cell which only the other branch changed.*)
+
+
+VerificationTest[
+	Module[{repo = GitInit[kernelTestPath["notebook-code-deleted-rule"]], base, result},
+		base = kernelTestCommit[repo,
+			<|"notebook.nb" -> "Notebook[{Cell[\"a\", \"Text\"], Cell[\"b\", \"Text\"]}]"|>, {}, "base"];
+		GitCreateBranch[repo, "ours", kernelTestCommit[repo,
+			<|"notebook.nb" -> "Notebook[{Cell[\"ours\", \"Text\"], Cell[\"b\", \"Text\"]}]"|>, {base}, "ours"]];
+		GitCreateBranch[repo, "theirs", kernelTestCommit[repo, <|"notebook.nb" -> StringJoin[
+				"Notebook[{Cell[\"a\", \"Text\"], Cell[BoxData[DynamicWrapperBox[CompressedData[\"",
+				Compress[ImageSizeCache -> {1, 1}], "\"], Global`kernelTestNotebookCode = \"deleted rule\"]], \"Output\"]}]"]|>,
+			{base}, "theirs"]];
+		result = GitMerge[repo, {"ours", "theirs"}, None, "CommitMessage" -> "merge"];
+		GitClose[repo];
+		{Head[result], First[result], ValueQ[Global`kernelTestNotebookCode]}
+	],
+	{Failure, "UnresolvedConflicts", False},
+	{GitLink`Private`handleConflicts::notinert},
+	TestID -> "wolfram-language-notebook-merge-runs-no-code-after-deleted-rule"
+]
+
+
+(* ::Text:: *)
+(*A notebook is read only if that can't run code: code in a cell or at the top level, in CompressedData, in linear syntax (which parsing evaluates), in Evaluate in a held argument, also in a Sequence there (which splices it in, so that evaluating the notebook again after NotebookMerge3 changes it runs it), in a Sequence which takes it out of a held argument, in a CharacterEncoding setting (which StandardNotebookBlock evaluates), after a rule which NotebookMerge3 deletes, also in CompressedData, in the value of a symbol, or in an expression whose head is the head of an atom. Nothing runs in StandardNotebookBlock or after it.*)
 
 
 VerificationTest[
 	Module[{compressed = Compress[Unevaluated[Global`kernelTestNotebookRead = "compressed"]], result},
 		Global`kernelTestNotebookSymbol := (Global`kernelTestNotebookRead = "symbol");
-		result = GitLink`Private`StandardNotebookBlock[GitLink`Private`inertNotebook /@ {
+		result = GitLink`Private`StandardNotebookBlock[{GitLink`Private`inertNotebook /@ {
 			"Notebook[{Cell[Global`kernelTestNotebookRead = \"cell\"]}]",
 			"Global`kernelTestNotebookRead = \"top level\"; Notebook[{}]",
 			"Notebook[{Cell[CompressedData[\"" <> compressed <> "\"]]}]",
 			"Notebook[{Cell[\\!\\(\\*RowBox[{Global`kernelTestNotebookRead = \"linear syntax\"}]\\)]}]",
 			"Notebook[{Cell[BoxData[GraphicsBox[Evaluate[Global`kernelTestNotebookRead = \"evaluate\"]]]]}]",
+			"Notebook[{Cell[\"x\", CellTags -> Sequence[Evaluate[Global`kernelTestNotebookRead = \"sequence\"]]]}]",
+			"Notebook[{Cell[\"x\", CellTags -> Unevaluated[Global`kernelTestNotebookRead = \"unevaluated\"]]}]",
+			"Notebook[{Cell[BoxData[TagBox[\"x\", Dynamic[Sequence[1, Global`kernelTestNotebookRead = \"held first\"]]]]]}]",
 			"Notebook[{}, CharacterEncoding -> (Global`kernelTestNotebookRead = \"option\")]",
 			"Notebook[{Cell[BoxData[DynamicWrapperBox[ImageSizeCache -> {1, 1}, Global`kernelTestNotebookRead = \"rule\"]]]}]",
+			"Notebook[{Cell[BoxData[DynamicWrapperBox[CompressedData[\"" <> Compress[ImageSizeCache -> {1, 1}] <>
+				"\"], Global`kernelTestNotebookRead = \"compressed rule\"]]]}]",
 			"Notebook[{Cell[BoxData[TagBox[\"x\", Global`kernelTestNotebookSymbol]]]}]",
-			"Notebook[{Cell[Integer[Global`kernelTestNotebookRead = \"not an integer\"]]}]"}];
+			"Notebook[{Cell[Integer[Global`kernelTestNotebookRead = \"not an integer\"]]}]"},
+			ValueQ[Global`kernelTestNotebookRead]}];
 		ClearAll[Global`kernelTestNotebookSymbol];
-		{result, ValueQ[Global`kernelTestNotebookRead]}
+		Append[result, ValueQ[Global`kernelTestNotebookRead]]
 	],
 	{{Missing["NotInert"], $Failed, Missing["NotInert"], Missing["NotInert"], Missing["NotInert"], Missing["NotInert"],
-		Missing["NotInert"], Missing["NotInert"], Missing["NotInert"]}, False},
+		Missing["NotInert"], Missing["NotInert"], Missing["NotInert"], Missing["NotInert"], Missing["NotInert"],
+		Missing["NotInert"], Missing["NotInert"]}, False, False},
 	TestID -> "wolfram-language-notebook-read-runs-no-code"
+]
+
+
+(* ::Text:: *)
+(*Code which stays held in StandardNotebookBlock is read as it is, without running it, also String[code] in a notebook with \! (for which strings are restored after parsing). A Sequence in a held argument is spliced in, as evaluating the notebook does. The notebooks are compared in StandardNotebookBlock, as their rules would run code after it.*)
+
+
+VerificationTest[
+	GitLink`Private`StandardNotebookBlock[{
+		GitLink`Private`inertNotebook /@ {
+			"(* \\! *) Notebook[{Cell[BoxData[GraphicsBox[String[Global`kernelTestNotebookHeld = 1]]]]}]",
+			"(* \\! *) Notebook[{Cell[\"x\", CellTags -> String[Global`kernelTestNotebookHeld = 2]]}]",
+			"Notebook[{Cell[\"x\", CellTags -> Sequence[\"t\"]], Cell[BoxData[GraphicsBox[Sequence[CircleBox[{0, 0}]]]]]}]"} ===
+			{Notebook[{Cell[BoxData[GraphicsBox[String[Global`kernelTestNotebookHeld = 1]]]]}],
+				Notebook[{Cell["x", CellTags -> String[Global`kernelTestNotebookHeld = 2]]}],
+				Notebook[{Cell["x", CellTags -> "t"], Cell[BoxData[GraphicsBox[CircleBox[{0, 0}]]]]}]},
+		ValueQ[Global`kernelTestNotebookHeld]}],
+	{True, False},
+	TestID -> "wolfram-language-notebook-read-holds-code"
 ]
 
 
@@ -307,9 +357,11 @@ VerificationTest[
 			"WindowSize -> {808, 755}, CellMargins -> {{Infinity, 0}, {0, 0}}, FrontEndVersion -> \"14.0\",\n",
 			"StyleDefinitions -> FrontEnd`FileName[{\"Wolfram\"}, \"Reverse.nb\", CharacterEncoding -> \"UTF-8\"]\n]\n\n",
 			"(* End of Notebook Content *)\n"], read, imported},
-		read = GitLink`Private`StandardNotebookBlock[GitLink`Private`inertNotebook[text]];
-		imported = GitLink`Private`StandardNotebookBlock[ImportString[text, "NB"]];
-		{Head[read], read === imported}
+		(* The notebooks are compared in StandardNotebookBlock, as the rules in them would run code after it. *)
+		GitLink`Private`StandardNotebookBlock[
+			read = GitLink`Private`inertNotebook[text];
+			imported = ImportString[text, "NB"];
+			{Head[read], read === imported}]
 	],
 	{Notebook, True},
 	TestID -> "wolfram-language-notebook-read-as-imported"
