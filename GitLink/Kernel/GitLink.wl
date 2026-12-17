@@ -267,7 +267,8 @@ GL`GitLibraryInformation[]]
 (*Q functions*)
 
 
-GitRepoQ[path_] := With[{abspath = Quiet@AbsoluteFileName[path]}, StringQ[abspath] && TrueQ[GL`GitRepoQ[abspath]]];
+(* A predicate, so it doesn't say why a path isn't a repo it can open (e.g. GitRepoQ::notowner). GitOpen does. *)
+GitRepoQ[path_] := With[{abspath = Quiet@AbsoluteFileName[path]}, StringQ[abspath] && TrueQ[Quiet[GL`GitRepoQ[abspath]]]];
 
 
 GitRemoteQ[repo_GitRepo, remote_] := StringQ[remote] && TrueQ[GL`GitRemoteQ[repo["GitDirectory"], remote]];
@@ -473,11 +474,13 @@ GitOpen[path_String]:=
 		repos = If[StringQ[abspath], Select[$GitRepos, samePathQ[First[#], abspath]&], {}];
 		Which[
 			MatchQ[repos, {(_ -> _GitRepo)..}], repos[[1,2]],
-			StringQ[abspath] && GitRepoQ[abspath],
-				repo = GL`GitOpen[abspath];
+			!StringQ[abspath], $Failed,
+			(* The library says why it can't open a repo (e.g. GitOpen::notowner), but a path which isn't a repo
+			   just gives $Failed. *)
+			True,
+				repo = Quiet[GL`GitOpen[abspath], GitOpen::badrepo];
 				If[MatchQ[repo, _GitRepo], PrependTo[$GitRepos, abspath -> repo], repo = $Failed];
-				repo,
-			True, $Failed]
+				repo]
 	];
 
 

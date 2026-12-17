@@ -344,6 +344,51 @@ VerificationTest[
 
 
 (* ::Text:: *)
+(*libgit2 refuses to open a repo which another user owns, unless git's safe.directory setting lists it. GitOpen says so, once, and GitRepoQ, a predicate, just gives False. When the tests run as root (as in CI), the repo is given to nobody. Otherwise, its working tree is set to /, which root owns. The test is skipped on Windows.*)
+
+
+kernelTestNotOwnedRepo[name_String] :=
+	Module[{dir = kernelTestPath[name], stream},
+		GitClose[GitInit[dir]];
+		If[StringTrim[RunProcess[{"id", "-u"}, "StandardOutput"]] === "0",
+			RunProcess[{"chown", "-R", "nobody", dir}],
+			stream = OpenAppend[FileNameJoin[{dir, ".git", "config"}]];
+			WriteString[stream, "[core]\n\tworktree = /\n"];
+			Close[stream]];
+		dir
+	];
+
+
+If[$OperatingSystem =!= "Windows",
+VerificationTest[
+	Module[{dir = kernelTestNotOwnedRepo["not-owned-open"]},
+		{GitOpen[dir], MemberQ[Keys[GitRepos[]], AbsoluteFileName[dir]]}
+	],
+	{$Failed, False},
+	{GitOpen::notowner},
+	TestID -> "wolfram-language-open-repo-of-another-user"
+]]
+
+
+If[$OperatingSystem =!= "Windows",
+VerificationTest[
+	GitRepoQ[kernelTestNotOwnedRepo["not-owned-repoq"]],
+	False,
+	TestID -> "wolfram-language-repoq-repo-of-another-user"
+]]
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["not-a-repo"]},
+		CreateDirectory[dir];
+		{GitOpen[dir], GitRepoQ[dir]}
+	],
+	{$Failed, False},
+	TestID -> "wolfram-language-open-directory-which-is-not-a-repo"
+]
+
+
+(* ::Text:: *)
 (*scp-like SSH addresses and git:// URLs are passed to libgit2 rather than taken as local paths. GL`GitClone is replaced, so nothing is fetched.*)
 
 
