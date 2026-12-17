@@ -32,14 +32,6 @@ static void reportOpenFailure(WolframLibraryData libData, const GitLinkRepositor
 		repo.mlHandleError(libData, functionName);
 }
 
-/* The message parameter for a libgit2 failure: libgit2's own message if it set one (call git_error_clear() before the
-   operation), and otherwise the given description. */
-static const char* gitErrorMessage(const char* fallback)
-{
-	const git_error* error = git_error_last();
-	return (error != NULL && error->klass != GIT_ERROR_NONE && error->message != NULL) ? error->message : fallback;
-}
-
 EXTERN_C DLLEXPORT int GitProperties(WolframLibraryData libData, MLINK lnk)
 {
 	long argCount;

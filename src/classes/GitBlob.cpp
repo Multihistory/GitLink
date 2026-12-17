@@ -20,13 +20,6 @@
 #include "Message.h"
 #include "MLHelper.h"
 
-// The message of the last libgit2 error, or fallback if the last failure didn't come from libgit2
-static const char* gitErrorMessage(const char* fallback)
-{
-	const git_error* error = git_error_last();
-	return (error != NULL && error->klass != GIT_ERROR_NONE && error->message != NULL) ? error->message : fallback;
-}
-
 GitBlob::GitBlob(const MLExpr& expr)
 	: repo_(expr)
 {

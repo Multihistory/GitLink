@@ -517,3 +517,9 @@ const char* OtypeToString(git_object_t otype)
 		default:					return "None";
 	}
 }
+
+const char* gitErrorMessage(const char* fallback)
+{
+	const git_error* error = git_error_last();
+	return (error != NULL && error->klass != GIT_ERROR_NONE && error->message != NULL) ? error->message : fallback;
+}
