@@ -126,11 +126,13 @@ EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 	}
 	else
 	{
+		// before addMergeHeads changes the parents (it can drop HEAD, if it fast-forwards to a merged head)
+		bool concludes = concludesOperation(repo, parents);
 		MergeFactory::addMergeHeads(repo, parents);
 		GitLinkCommit commit(repo, tree, parents, author, committer, message);
 		if (!commit.isValid())
 			commit.mlHandleError(libData, "GitCommit");
-		else if (concludesOperation(repo, parents))
+		else if (concludes)
 			repo.cleanupOperationState();
 		commit.write(lnk);
 	}

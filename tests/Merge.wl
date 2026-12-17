@@ -329,21 +329,22 @@ VerificationTest[
    head, unless fast-forwards aren't allowed. *)
 VerificationTest[
 	withRepo[
-		Module[{c0, a, b, c1, d, c2},
+		Module[{c0, a, b, c1, state, d, c2},
 			writeFile["f.txt", "f0"]; writeFile["g.txt", "g0"];
 			c0 = GitCommit[$Repo, "c0"];
 			a = GitCommit[$Repo, "a", tree[<|"f.txt" -> "f1", "g.txt" -> "g0"|>], {GitSHA[c0]}];
 			b = GitCommit[$Repo, "b", tree[<|"f.txt" -> "f0", "g.txt" -> "g1"|>], {GitSHA[c0]}];
 			GitMerge[$Repo, {a, b}, "AllowCommit" -> False];
 			c1 = GitCommit[$Repo, "c1"];
+			state = GitProperties[$Repo, "State"];
 			d = GitCommit[$Repo, "d", tree[<|"f.txt" -> "f1", "g.txt" -> "g1", "h.txt" -> "h1"|>], {GitSHA[c1]}];
 			GitMerge[$Repo, d, "AllowCommit" -> False, "AllowFastForward" -> False];
 			c2 = GitCommit[$Repo, "c2"];
-			{c1["Parents"] === {a, b}, files[c1], c2["Parents"] === {c1, d}, files[c2], readFile["h.txt"],
+			{c1["Parents"] === {a, b}, files[c1], state, c2["Parents"] === {c1, d}, files[c2], readFile["h.txt"],
 				ToGitObject[$Repo, "master"] === c2, GitProperties[$Repo, "State"]}
 		]]
 	,
-	{True, <|"f.txt" -> "f1", "g.txt" -> "g1"|>, True, <|"f.txt" -> "f1", "g.txt" -> "g1", "h.txt" -> "h1"|>, "h1", True, "None"}
+	{True, <|"f.txt" -> "f1", "g.txt" -> "g1"|>, "None", True, <|"f.txt" -> "f1", "g.txt" -> "g1", "h.txt" -> "h1"|>, "h1", True, "None"}
 	,
 	TestID -> "commits-merges-AllowIndexChangesParents"
 ]
