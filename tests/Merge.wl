@@ -722,6 +722,38 @@ VerificationTest[
 ]
 
 
+(* Like git commit, a commit on HEAD also removes the files that git merge --squash leaves, though the repo isn't in a merge
+   (SQUASH_MSG, and AUTO_MERGE): a later git commit started with the message of the squashed commits. A commit on another
+   branch doesn't remove them. *)
+VerificationTest[
+	withRepo[
+		Module[{c0, other, gitFile, stateFiles, c1},
+			gitFile[name_] := FileNameJoin[{$Repo["GitDirectory"], name}];
+			stateFiles[] := FileExistsQ /@ gitFile /@ {"SQUASH_MSG", "AUTO_MERGE"};
+			writeFile["a", "a0"];
+			c0 = GitCommit[$Repo, "c0"];
+			other = commit[<|"a" -> "other"|>, {}];
+			GitCreateBranch[$Repo, "other", other];
+			writeFile["a", "a1"];
+			Export[gitFile["SQUASH_MSG"], "Squashed commit of the following:\n", "Text"];
+			Export[gitFile["AUTO_MERGE"], GitSHA[tree[<|"a" -> "a1"|>]] <> "\n", "Text"];
+			GitLink`Private`FlushRepoPropertiesCache[];
+			{
+				GitProperties[$Repo, "State"],
+				GitCommit[$Repo, "on other", tree[<|"a" -> "other 2"|>], {"other"}]["Parents"] === {other},
+				stateFiles[],
+				c1 = GitCommit[$Repo, "c1"];
+				{c1["Parents"] === {c0}, files[c1]},
+				stateFiles[]
+			}
+		]]
+	,
+	{"None", True, {True, True}, {True, <|"a" -> "a1"|>}, {False, False}}
+	,
+	TestID -> "commits-merges-CommitEndsSquash"
+]
+
+
 (* ::Subsection:: *)
 (*Commits and signatures*)
 
