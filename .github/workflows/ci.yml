@@ -203,6 +203,9 @@ jobs:
             image: wolframresearch/wolframengine:15.0@sha256:3ac08d6aaa33e6dccdda38d14cf8a7e5c22cc84d037a1a7562900914a487ef65
           - wolfram: "12.3.0"
             image: wolframresearch/wolframengine:12.3.0@sha256:55ce7644a52be4ff654a15959c186f421a64c48b3d11e62de054a42c23113255
+          # The oldest version GitLink supports. (The image's 12.1 tag is the same image.)
+          - wolfram: "12.1.1"
+            image: wolframresearch/wolframengine:12.1.1@sha256:a223ae461687967e466b8c03d721ac96567ac6fde6eb4a09318531dbeef43ca0
     steps:
       - name: Check for activation keys
         id: keys
