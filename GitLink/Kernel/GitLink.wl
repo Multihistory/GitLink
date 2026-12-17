@@ -144,6 +144,8 @@ Block[{path, libraryDirectories, $LibraryPath = $LibraryPath, libname, libfile},
 		$GitLibrary = path;
 		If[!StringQ[$GitCredentialsFile],
 			$GitCredentialsFile = If[StringQ[$globalCredentialsFile], $globalCredentialsFile, Automatic]];
+		(* A Global`$GitCredentialsFile is taken over only once, not again when $GitCredentialsFile was reset. *)
+		Clear[$globalCredentialsFile];
 
 		GL`GitLibraryInformation = glFunctionLoad[False, "GitLibraryInformation", LinkObject, LinkObject];
 

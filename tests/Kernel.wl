@@ -453,7 +453,7 @@ VerificationTest[
 
 
 (* ::Text:: *)
-(*A $GitCredentialsFile set before GitLink is loaded is Global`$GitCredentialsFile. Loading GitLink takes over its value, without a General::shdw message (which made Quiet[Check[Needs["GitLink`"], $Failed]] fail). Loading GitLink.wl again, with GitLink`$GitCredentialsFile removed, does what a first load does. The symbols are named by strings, as the ones in this test would be removed.*)
+(*A $GitCredentialsFile set before GitLink is loaded is Global`$GitCredentialsFile. Loading GitLink takes over its value, without a General::shdw message (which made Quiet[Check[Needs["GitLink`"], $Failed]] fail), and only once, so InitializeGitLibrary[] keeps a later setting. Loading GitLink.wl again, with GitLink`$GitCredentialsFile removed, does what a first load does. The symbols are named by strings, as the ones in this test would be removed.*)
 
 
 VerificationTest[
@@ -463,13 +463,14 @@ VerificationTest[
 		ToExpression["Global`$GitCredentialsFile = \"~/wolfram-language-global-key\""];
 		result = Check[Get[file]; {NameQ["Global`$GitCredentialsFile"], Symbol["GitLink`$GitCredentialsFile"],
 			Context["$GitCredentialsFile"]}, $Failed];
-		(* Loading GitLink.wl forgets the open repos, and a later InitializeGitLibrary[] would take over the key again. *)
+		(* Loading GitLink.wl forgets the open repos. *)
 		GitLink`Private`$GitRepos = repos;
+		(* The value is taken over only once: initializing the library again keeps a later setting. *)
 		ToExpression["GitLink`$GitCredentialsFile = Automatic"];
-		GitLink`Private`$globalCredentialsFile =.;
-		result
+		InitializeGitLibrary[];
+		{result, Symbol["GitLink`$GitCredentialsFile"]}
 	],
-	{False, "~/wolfram-language-global-key", "GitLink`"},
+	{{False, "~/wolfram-language-global-key", "GitLink`"}, Automatic},
 	{},
 	TestID -> "wolfram-language-credentials-file-set-before-loading"
 ]
