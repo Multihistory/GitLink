@@ -207,7 +207,7 @@ void GitLinkCommit::writeProperties(MLINK lnk)
 
 	helper.putRule("Parents");
 	helper.beginList();
-	for (int i = 0; i < git_commit_parentcount(theCommit); i++)
+	for (unsigned int i = 0; i < git_commit_parentcount(theCommit); i++)
 		helper.putGitObject(*git_commit_parent_id(theCommit, i), repo_);
 	helper.endList();
 

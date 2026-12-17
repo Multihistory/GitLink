@@ -112,7 +112,7 @@ EXTERN_C DLLEXPORT int GitWriteTree(WolframLibraryData libData, MLINK lnk)
 	}
 
 	// Two entries with the same name give fewer entries than arguments.
-	if (builder != NULL && !argsFailed && git_treebuilder_entrycount(builder) != treeArgs.length())
+	if (builder != NULL && !argsFailed && git_treebuilder_entrycount(builder) != (size_t) treeArgs.length())
 		MLHandleError(libData, "GitWriteTree", Message::BadTreeEntry);
 	else if (builder != NULL && !argsFailed)
 	{

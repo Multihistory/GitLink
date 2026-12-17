@@ -398,7 +398,6 @@ EXTERN_C DLLEXPORT int GitAddRemote(WolframLibraryData libData, MLINK lnk)
 	MLString remoteName(lnk);
 	MLString uri(lnk);
 	git_remote* remote;
-	bool success = false;
 	int validName = 0;
 
 	git_error_clear();
@@ -430,7 +429,6 @@ EXTERN_C DLLEXPORT int GitDeleteRemote(WolframLibraryData libData, MLINK lnk)
 	GitLinkRepository repo(lnk);
 	MLString remoteName(lnk);
 	git_remote* remote = NULL;
-	bool success = false;
 
 	if (!repo.isValid())
 		repo.mlHandleError(libData, "GitDeleteRemote");

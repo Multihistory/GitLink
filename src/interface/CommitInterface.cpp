@@ -151,7 +151,7 @@ EXTERN_C DLLEXPORT int GitMergeBase(WolframLibraryData libData, MLINK lnk)
 	}
 
 	std::vector<git_oid> oidArray(commits.size());
-	for (int i = 0; i < commits.size(); i++)
+	for (size_t i = 0; i < commits.size(); i++)
 		git_oid_cpy(&oidArray[i], commits[i].oid());
 
 	git_oid result;

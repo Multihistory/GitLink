@@ -20,7 +20,6 @@ public:
 	MergeFactory(MLExpr& argv)
 		: argv_(argv)
 		, repo_(argv.part(1))
-		, isValid_(false)
 		, dest_(NULL)
 		, resultSuccess_(false)
 		, resultFailureType_(NULL)
@@ -50,11 +49,9 @@ public:
 private:
 	const MLExpr argv_;
 	const GitLinkRepository repo_;
-	bool isValid_;
 	GitLinkCommitDeque mergeSources_;
 	GitLinkCommitDeque strippedMergeSources_;
 	GitLinkCommit* dest_;
-	const char* commitLog_;
 	std::string commitMessage_;
 	MLExpr conflictFunctions_;
 	MLExpr finalFunctions_;

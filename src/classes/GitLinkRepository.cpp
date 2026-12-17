@@ -33,9 +33,9 @@
 static const char* NotOwnerMessage = "notowner";
 
 GitLinkRepository::GitLinkRepository(const MLExpr& expr)
-	: key_()
-	, repo_(NULL)
+	: repo_(NULL)
 	, committer_(NULL)
+	, key_()
 {
 	MLExpr e = expr;
 
@@ -63,9 +63,9 @@ GitLinkRepository::GitLinkRepository(const MLExpr& expr)
 }
 
 GitLinkRepository::GitLinkRepository(const std::string& key)
-	: key_(key)
-	, repo_()
+	: repo_()
 	, committer_(NULL)
+	, key_(key)
 {
 	openCachedRepo_();
 	if (!isValid() && errorCode() == NULL)
@@ -73,9 +73,9 @@ GitLinkRepository::GitLinkRepository(const std::string& key)
 }
 
 GitLinkRepository::GitLinkRepository(git_repository* repo, WolframLibraryData libData)
-	: key_(PathString(git_repository_path(repo)).native())
-	, repo_(repo)
+	: repo_(repo)
 	, committer_(NULL)
+	, key_(PathString(git_repository_path(repo)).native())
 {
 	// e.g., GitClone first runs GitInit in the directory, then deletes that repo and clones into it
 	auto it = ManagedRepoMap.find(key_);
@@ -478,7 +478,7 @@ void GitLinkRepository::writeRemotes(MLHelper& helper) const
 	helper.beginFunction("Association");
 	if (!git_remote_list(&remotesList, repo_))
 	{
-		for (int i = 0; i < remotesList.count; i++)
+		for (size_t i = 0; i < remotesList.count; i++)
 		{
 			git_remote* remote;
 			git_strarray refspecs;
@@ -496,7 +496,7 @@ void GitLinkRepository::writeRemotes(MLHelper& helper) const
 			helper.beginList();
 			if (git_remote_get_fetch_refspecs(&refspecs, remote) == 0)
 			{
-				for (int j = 0; j < refspecs.count; j++)
+				for (size_t j = 0; j < refspecs.count; j++)
 					helper.putString(refspecs.strings[j]);
 				git_strarray_dispose(&refspecs);
 			}
@@ -505,7 +505,7 @@ void GitLinkRepository::writeRemotes(MLHelper& helper) const
 			helper.beginList();
 			if (git_remote_get_push_refspecs(&refspecs, remote) == 0)
 			{
-				for (int j = 0; j < refspecs.count; j++)
+				for (size_t j = 0; j < refspecs.count; j++)
 					helper.putString(refspecs.strings[j]);
 				git_strarray_dispose(&refspecs);
 			}
@@ -546,7 +546,7 @@ void GitLinkRepository::writeTagList_(MLHelper& helper) const
 	helper.beginList();
 	if (!git_tag_list(&tagNames, repo_))
 	{
-		for (int i = 0; i < tagNames.count; i++)
+		for (size_t i = 0; i < tagNames.count; i++)
 			helper.putString(tagNames.strings[i]);
 		git_strarray_dispose(&tagNames);
 	}
