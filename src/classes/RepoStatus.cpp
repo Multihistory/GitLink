@@ -150,20 +150,30 @@ void RepoStatus::writeStatus(MLINK lnk) const
 	helper.endFunction();
 }
 
-void RepoStatus::convertFileNamesToLower(WolframLibraryData libData)
+bool RepoStatus::convertFileNamesToLower(WolframLibraryData libData)
 {
 	// Implementation is a bit wasteful with time and memory, but the results of
 	// RepoStatus are often small, so I'm valuing the compact code more here.
 	FileStatusMap tmp;
+	std::string lower;
 
 	for (const auto& entry : indexStatus_)
-		tmp.insert({MLToLower(libData, entry.first), entry.second});
+	{
+		if (!MLToLower(libData, entry.first, lower))
+			return false;
+		tmp.insert({lower, entry.second});
+	}
 	indexStatus_ = tmp;
 	tmp.clear();
 
 	for (const auto& entry : workingTreeStatus_)
-		tmp.insert({MLToLower(libData, entry.first), entry.second});
+	{
+		if (!MLToLower(libData, entry.first, lower))
+			return false;
+		tmp.insert({lower, entry.second});
+	}
 	workingTreeStatus_ = tmp;
+	return true;
 }
 
 FileNameSet RepoStatus::allFileNames()

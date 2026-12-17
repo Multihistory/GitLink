@@ -355,6 +355,8 @@ EXTERN_C DLLEXPORT int GitCheckoutReference(WolframLibraryData libData, MLINK ln
 
 	if (manager.initCheckout(libData, reference, refTree) && manager.doCheckout(refTree))
 		GitLinkCommit(repo, "HEAD").write(lnk);
+	else if (libData->AbortQ())
+		MLPutSymbol(lnk, "$Aborted");
 	else
 	{
 		manager.mlHandleError(libData, "GitCheckoutReference");

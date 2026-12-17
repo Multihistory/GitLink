@@ -554,6 +554,37 @@ VerificationTest[
 ]]
 
 
+(* ::Text:: *)
+(*An abort while the changed files are compared with the status doesn't let the (forced) checkout go ahead: it overwrote local changes and moved HEAD. On macOS and Windows, the comparison converts every file name with ToLowerCase in the kernel; the second call for a.txt is the one for the file that the branch changes. (Elsewhere, there's no such call, and the checkout fails with a conflict.)*)
+
+
+VerificationTest[
+	repo = nestedRepo["checkout-abort"];
+	GitCreateBranch[repo, "b"];
+	GitCheckoutReference[repo, "b"];
+	writeFile[repo, "a.txt", "a on b"];
+	GitAdd[repo, "a.txt"];
+	GitCommit[repo, "change a.txt"];
+	GitCheckoutReference[repo, "master"];
+	writeFile[repo, "a.txt", "LOCAL WORK"];
+	lowerCaseCalls = 0;
+	result = Internal`InheritedBlock[{ToLowerCase},
+		Unprotect[ToLowerCase];
+		ToLowerCase[s_String] /; s === "a.txt" && ++lowerCaseCalls == 2 := Abort[];
+		CheckAbort[Quiet[GitCheckoutReference[repo, "b"], GitCheckoutReference::checkoutconflict], $Aborted]];
+	{
+		MemberQ[{$Aborted, $Failed}, result],
+		GitProperties[repo, "HeadBranch"],
+		readFile[repo, "a.txt"],
+		GitStatus[repo]["Modified"]
+	}
+	,
+	{True, "master", "LOCAL WORK", {"a.txt"}}
+	,
+	TestID->"trees-index-refs-checkout-abort"
+]
+
+
 (* ::Subsection:: *)
 (*GitExpandTree and GitWriteTree*)
 

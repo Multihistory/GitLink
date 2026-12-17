@@ -489,9 +489,11 @@ MLExpr MLToExpr(WolframLibraryData libData, const MLExpr& expr)
 	}
 }
 
-std::string MLToLower(WolframLibraryData libData, const std::string& str)
+bool MLToLower(WolframLibraryData libData, const std::string& str, std::string& lower)
 {
-	std::string result;
+	lower.clear();
+	if (libData->AbortQ())
+		return false;
 
 	MLINK lnk = libData->getMathLink(libData);
 	MLPutFunction(lnk, "EvaluatePacket", 1);
@@ -502,9 +504,21 @@ std::string MLToLower(WolframLibraryData libData, const std::string& str)
 	{
 		switch(MLNextPacket(lnk))
 		{
-			case ILLEGALPKT:	return std::string();
-			case RETURNPKT:		return MLGetCPPString(lnk);
-			default:			MLNewPacket(lnk); continue;
+			case ILLEGALPKT:
+				return false;
+			case RETURNPKT:
+			{
+				// $Aborted (which MLGetUTF8String would read as the string "$Aborted") if the user aborted
+				MLExpr result(lnk);
+				MLNewPacket(lnk);
+				if (!result.isString() || result.asString() == NULL || libData->AbortQ())
+					return false;
+				lower = result.asString();
+				return true;
+			}
+			default:
+				MLNewPacket(lnk);
+				continue;
 		}
 	}
 }

@@ -157,7 +157,9 @@ extern const char* MLQualifiedSymbolName(const char* name);
 extern bool MLSymbolNameMatchQ(const char* linkName, const char* name);
 
 extern MLExpr MLToExpr(WolframLibraryData libData, const MLExpr& expr);
-extern std::string MLToLower(WolframLibraryData libData, const std::string& str);
+/// Converts str to lower case the way the kernel's ToLowerCase does. Fails if the kernel doesn't give a string back,
+/// e.g., because the user aborted the evaluation (then every later evaluation gives $Aborted, too).
+extern bool MLToLower(WolframLibraryData libData, const std::string& str, std::string& lower);
 extern std::string MLGetCPPString(MLINK lnk);
 
 inline int MLGetMint(MLINK mlp, mint* mp)
