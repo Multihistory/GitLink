@@ -20,7 +20,7 @@ env:
   # Images are pinned by digest, so that a changed image can't silently change the build.
   MANYLINUX_IMAGE: quay.io/pypa/manylinux2014_x86_64:2026.12.11-1@sha256:87d00d62fe5a878c2ac82a1b6dd025b930ff665db6204298eff11f5d13cd0c35
   # The image scripts/get-wolfram-sdk.sh takes the Linux headers from: that of WOLFRAM_SDK_VERSION, the same as the
-  # 15.0 test image below.
+  # 15.0 test image below. Change it with WOLFRAM_SDK_VERSION (the script fails if their versions differ).
   WOLFRAM_SDK_IMAGE: wolframresearch/wolframengine:15.0@sha256:3ac08d6aaa33e6dccdda38d14cf8a7e5c22cc84d037a1a7562900914a487ef65
 
 jobs:

@@ -8,7 +8,8 @@
 # SystemFiles/Links/MathLink/DeveloperKit/<SystemID>/CompilerAdditions), so pass it to CMake as WOLFRAM_INSTALLATION.
 #
 # Linux needs Docker: the files are taken from the image WOLFRAM_SDK_IMAGE, by default
-# wolframresearch/wolframengine:<version> (CI sets it to that image pinned by digest). macOS downloads the .dmg.
+# wolframresearch/wolframengine:<version>. (CI pins it by digest, as wolframresearch/wolframengine:<version>@sha256:...
+# The image must be tagged with the version, and have that version.) macOS downloads the .dmg.
 # Windows downloads and silently installs the Engine (in Git Bash, as administrator), then copies the files.
 
 set -euo pipefail
@@ -45,6 +46,11 @@ trap cleanup EXIT
 case "${systemID}" in
 Linux-x86-64)
   image="${WOLFRAM_SDK_IMAGE:-wolframresearch/wolframengine:${version}}"
+  # An image given apart from the version must still be that version's, so that the two can't drift apart.
+  if [[ -n "${WOLFRAM_SDK_IMAGE:-}" && "${image}" != *":${version}" && "${image}" != *":${version}@sha256:"* ]]; then
+    echo "WOLFRAM_SDK_IMAGE (${image}) is not tagged with Wolfram Engine ${version}." >&2
+    exit 1
+  fi
   docker pull --quiet "${image}"
   installation="$(docker run --rm --entrypoint /bin/sh "${image}" -c \
     'ls -d /usr/local/Wolfram/*/*/SystemFiles/IncludeFiles/C | head -n 1 | sed "s|/SystemFiles/IncludeFiles/C\$||"')"
@@ -53,6 +59,14 @@ Linux-x86-64)
     exit 1
   fi
   echo "Wolfram installation in ${image}: ${installation}"
+  # Docker ignores the tag of an image given by digest, so check the version the image has too: the name of the
+  # installation's directory, as in /usr/local/Wolfram/WolframEngine/15.0.
+  installedVersion="$(basename "${installation}")"
+  if [[ -n "${WOLFRAM_SDK_IMAGE:-}" && "${version}" != "${installedVersion}" &&
+    "${version}" != "${installedVersion}".* ]]; then
+    echo "WOLFRAM_SDK_IMAGE (${image}) has Wolfram Engine ${installedVersion}, not ${version}." >&2
+    exit 1
+  fi
   container="$(docker create "${image}")"
   mkdir -p "${work}/installation/SystemFiles/IncludeFiles" "$(dirname "${work}/installation/${compilerAdditions}")"
   docker cp "${container}:${installation}/${includeFiles}" "${work}/installation/SystemFiles/IncludeFiles/"
