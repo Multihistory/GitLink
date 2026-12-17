@@ -284,7 +284,7 @@ int GitTree::resetIndexToTreeEntry(git_index* index, const char* filename) const
 	if (strlen(filename) > GIT_INDEX_ENTRY_NAMEMASK)
 		newIndexEntry.flags = GIT_INDEX_ENTRY_NAMEMASK;
 	else
-		newIndexEntry.flags |= (GIT_INDEX_ENTRY_NAMEMASK & strlen(filename));
+		newIndexEntry.flags |= (uint16_t) (GIT_INDEX_ENTRY_NAMEMASK & strlen(filename));
 
 	// Copy to relevant fields of index entry from tree
 	newIndexEntry.mode = git_tree_entry_filemode_raw(treeEntry);

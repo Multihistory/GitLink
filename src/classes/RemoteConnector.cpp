@@ -372,22 +372,22 @@ int RemoteConnector::TransferProgressCallback(const git_indexer_progress* stats,
 		helper.beginFunction("Association");
 
 		helper.putRule("TotalObjects");
-		helper.putInt(stats->total_objects);
+		helper.putMint((mint) stats->total_objects);
 
 		helper.putRule("IndexedObjects");
-		helper.putInt(stats->indexed_objects);
+		helper.putMint((mint) stats->indexed_objects);
 
 		helper.putRule("ReceivedObjects");
-		helper.putInt(stats->received_objects);
+		helper.putMint((mint) stats->received_objects);
 
 		helper.putRule("LocalObjects");
-		helper.putInt(stats->local_objects);
+		helper.putMint((mint) stats->local_objects);
 
 		helper.putRule("TotalDeltas");
-		helper.putInt(stats->total_deltas);
+		helper.putMint((mint) stats->total_deltas);
 
 		helper.putRule("IndexedDeltas");
-		helper.putInt(stats->indexed_deltas);
+		helper.putMint((mint) stats->indexed_deltas);
 
 		helper.processAndIgnore(connector->libData_);
 

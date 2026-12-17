@@ -198,8 +198,8 @@ EXTERN_C DLLEXPORT int GitAheadBehind(WolframLibraryData libData, MLINK lnk)
 	else
 	{
 		MLPutFunction(lnk, "List", 2);
-		MLPutInteger(lnk, ahead);
-		MLPutInteger(lnk, behind);
+		MLPutInteger64(lnk, (mlint64) ahead);
+		MLPutInteger64(lnk, (mlint64) behind);
 	}
 
 	return LIBRARY_NO_ERROR;
