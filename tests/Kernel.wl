@@ -862,22 +862,22 @@ VerificationTest[
 
 
 (* Removing a line continuation can make a new one, which takes another round to remove. Text with deeply nested line
-   continuations (here n backslashes, then n newlines, in a comment) is refused quickly: removing them took n rounds,
-   each of which read all of the text, so that this took minutes and gigabytes. Text with a few is read as before. *)
+   continuations (here n backslashes, then n newlines, in a comment) is refused, and quickly: removing them all took n
+   rounds, each of which read all of the text, so that this took half a minute (and gave the notebook), and a few
+   hundred kilobytes took minutes and gigabytes. Text with a few is read as before. *)
 VerificationTest[
-	Module[{repo = kernelTestClone["held-expressions-nested-line-continuations"], nested, result},
+	Module[{repo = kernelTestClone["held-expressions-nested-line-continuations"], nested, time, result},
 		nested = "Notebook[{Cell[\"x\", \"Text\"]}] (* " <> StringRepeat["\\", #] <> StringRepeat["\n", #] <> " *)"&;
-		result = TimeConstrained[{
+		{time, result} = AbsoluteTiming[{
 			GitReadBlob[GitWriteBlob[repo, nested[2]], "HeldExpressions"],
 			GitLink`Private`StandardNotebookBlock[
 				GitLink`Private`inertNotebook[nested[2]] === Notebook[{Cell["x", "Text"]}]],
-			GitReadBlob[GitWriteBlob[repo, nested[50000]], "HeldExpressions"],
-			GitLink`Private`StandardNotebookBlock[GitLink`Private`inertNotebook[nested[50000]]]},
-			10];
+			GitReadBlob[GitWriteBlob[repo, nested[20000]], "HeldExpressions"],
+			GitLink`Private`StandardNotebookBlock[GitLink`Private`inertNotebook[nested[20000]]]}];
 		GitClose[repo];
-		result
+		Append[result, time < 5]
 	],
-	{{HoldComplete[Notebook[{Cell["x", "Text"]}]]}, True, $Failed, Missing["NotInert"]},
+	{{HoldComplete[Notebook[{Cell["x", "Text"]}]]}, True, $Failed, Missing["NotInert"], True},
 	{GitReadBlob::linearsyntax},
 	TestID -> "wolfram-language-held-expressions-nested-line-continuations"
 ]
