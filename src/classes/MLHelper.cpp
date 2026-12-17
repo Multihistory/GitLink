@@ -258,9 +258,10 @@ void MLHelper::putBlobUTF8String(const git_blob* blob)
 void MLHelper::putBlobByteString(const git_blob* blob)
 {
 	MLINK lnk = tmpLinks_.front();
-	// MLPutByteString takes a long, which has 32 bits on Windows: don't truncate a larger blob.
+	// MLPutByteString takes a long, but strings of more than INT_MAX bytes don't work (the kernel runs out of
+	// memory, or MathLink crashes): don't truncate or pass on a larger blob.
 	const git_object_size_t size = git_blob_rawsize(blob);
-	if (size > (git_object_size_t)LONG_MAX)
+	if (size > (git_object_size_t)INT_MAX)
 		MLPutSymbol(lnk, "$Failed");
 	else
 		MLPutByteString(lnk, (const unsigned char*)git_blob_rawcontent(blob), (long)size);

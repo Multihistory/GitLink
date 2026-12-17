@@ -71,3 +71,6 @@ GitLink`Private`conflictHandler::unknownmergetype = "\"`1`\" is not a known conf
 
 (* commits-merges *)
 General::badsignature = "The value of the \"`1`\" option is not a valid signature. Use Automatic, the result of GitSignature, or an Association with string values for \"Name\" and \"Email\" and an optional DateObject for \"TimeStamp\".";
+
+(* review fixes, C++ *)
+GitReadBlob::toolarge = "The blob `1` has `2` bytes, which is more than GitReadBlob can read (2147483647 bytes).";

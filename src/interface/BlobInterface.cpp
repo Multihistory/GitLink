@@ -14,6 +14,7 @@
 #include "GitBlob.h"
 #include "Message.h"
 #include <climits>
+#include <string>
 
 
 EXTERN_C DLLEXPORT int GitReadBlob(WolframLibraryData libData, MLINK lnk)
@@ -25,7 +26,14 @@ EXTERN_C DLLEXPORT int GitReadBlob(WolframLibraryData libData, MLINK lnk)
 	GitBlob blob(lnk);
 	MLExpr pathNameHint(lnk); // to be implemented
 
-	if (blob.isValid())
+	if (blob.isValid() && git_blob_rawsize(blob) > (git_object_size_t)INT_MAX)
+	{
+		// A string can't have more bytes than that (see MLHelper::putBlobByteString)
+		std::string size = std::to_string((unsigned long long)git_blob_rawsize(blob));
+		MLHandleError(libData, "GitReadBlob", Message::BlobTooLarge, git_oid_tostr_s(blob.oid()), size.c_str());
+		MLPutSymbol(lnk, "$Failed");
+	}
+	else if (blob.isValid())
 		blob.writeContents(lnk, format);
 	else
 	{

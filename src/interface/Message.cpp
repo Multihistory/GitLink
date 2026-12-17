@@ -42,4 +42,5 @@ namespace Message
 	const char* BadFormat = "badformat";
 	const char* InvalidArguments = "invalidarguments";
 	const char* BadSignature = "badsignature";
+	const char* BlobTooLarge = "toolarge";
 }
