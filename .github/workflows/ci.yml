@@ -204,6 +204,10 @@ jobs:
             # GitHub masks the whole secret, but not each key in it.
             for key in ${WOLFRAM_ACTIVATION_KEYS}; do echo "::add-mask::${key}"; done
             echo "available=true" >> "${GITHUB_OUTPUT}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            # Otherwise the release job would publish a paclet that no kernel has tested.
+            echo "::error::The WOLFRAM_ACTIVATION_KEYS secret is not set, and releases need the kernel tests."
+            exit 1
           else
             echo "::warning::The WOLFRAM_ACTIVATION_KEYS secret is not set, so the kernel tests are skipped."
           fi
