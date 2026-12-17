@@ -42,6 +42,12 @@ The Linux library in releases is built in the `quay.io/pypa/manylinux2014_x86_64
 glibc 2.17 and later (every system Wolfram 12.1-15 runs on). A library built on a newer distribution only works on
 systems at least as new.
 
+The Mac libraries are built for macOS 11 on Apple silicon (its first version) and macOS 10.13 on Intel. 10.13 is the
+oldest deployment target that current Xcode supports, not the oldest macOS Wolfram supports: Wolfram 12.1 and 12.2 also
+run on macOS 10.12, where GitLink is no longer supported or tested. `scripts/check-library.sh` checks these minimums,
+and that the Intel library doesn't import `___chkstk_darwin`, which code built for macOS 10.15 or later uses and older
+systems don't have.
+
 #### Running and testing
 
 Load GitLink from the repository with:

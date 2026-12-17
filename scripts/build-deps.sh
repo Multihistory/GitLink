@@ -21,7 +21,8 @@ LIBSSH2_SHA256=d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7
 LIBGIT2_VERSION=1.9.8
 LIBGIT2_SHA256=392a850a06ae1810364c0bbdf0c7c25c969a0b9191455a44c256b8c65d4fa4ff
 
-# The oldest macOS versions the libraries support.
+# The oldest macOS versions the libraries support. (10.13 is the oldest deployment target that current Xcode supports;
+# see HowToBuild.md.)
 MACOS_X86_64_DEPLOYMENT_TARGET=10.13
 MACOS_ARM64_DEPLOYMENT_TARGET=11.0
 
