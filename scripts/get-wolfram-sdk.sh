@@ -77,16 +77,39 @@ MacOSX-ARM64 | MacOSX-x86-64)
   ;;
 Windows-x86-64)
   download Windows "${work}/WolframEngine.zip"
-  unzip -q "${work}/WolframEngine.zip" -d "${work}/installer"
+  # Git Bash has no unzip, but the GitHub runners have 7-Zip, and Windows has a bsdtar that reads zip files.
+  if command -v unzip >/dev/null; then
+    unzip -q "${work}/WolframEngine.zip" -d "${work}/installer"
+  elif command -v 7z >/dev/null; then
+    7z x -y -bd -o"${work}/installer" "${work}/WolframEngine.zip" >/dev/null
+  else
+    mkdir -p "${work}/installer"
+    "$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe" -xf "$(cygpath -w "${work}/WolframEngine.zip")" \
+      -C "$(cygpath -w "${work}/installer")"
+  fi
+  # The installer may sit in a subdirectory of the archive.
+  setup="$(find "${work}/installer" -maxdepth 3 -iname setup.exe | head -n 1)"
+  if [[ -z "${setup}" ]]; then
+    echo "Could not find setup.exe in the Wolfram Engine archive:" >&2
+    find "${work}/installer" -maxdepth 3 >&2
+    exit 1
+  fi
   rm "${work}/WolframEngine.zip"
   installation='C:\WolframEngineSDK'
   # The installer is an Inno Setup one. Keep Git Bash from rewriting its /OPTIONS as paths.
-  MSYS2_ARG_CONV_EXCL='*' "${work}/installer/setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- \
+  MSYS2_ARG_CONV_EXCL='*' "${setup}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- \
     "/DIR=${installation}" /LOG="$(cygpath -w "${work}/install.log")" || {
     cat "${work}/install.log" || true
     exit 1
   }
-  copySDK "$(cygpath -u "${installation}")"
+  includeDirectory="$(find "$(cygpath -u "${installation}")" -maxdepth 6 -type d -path "*/SystemFiles/IncludeFiles/C" |
+    head -n 1)"
+  if [[ -z "${includeDirectory}" ]]; then
+    echo "Could not find SystemFiles/IncludeFiles/C in the installed Wolfram Engine. Installer log:" >&2
+    tail -n 50 "${work}/install.log" >&2 || true
+    exit 1
+  fi
+  copySDK "$(dirname "$(dirname "$(dirname "${includeDirectory}")")")"
   ;;
 *)
   echo "Unsupported SystemID ${systemID}." >&2
