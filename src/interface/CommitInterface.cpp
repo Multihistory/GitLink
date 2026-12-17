@@ -89,7 +89,7 @@ EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 		badSignatureOption = "CommitterSignature";
 	if (badSignatureOption)
 	{
-		MLHandleError(libData, "GitCommit", "badsignature", badSignatureOption);
+		MLHandleError(libData, "GitCommit", Message::BadSignature, badSignatureOption);
 		MLPutSymbol(lnk, "$Failed");
 		return LIBRARY_NO_ERROR;
 	}

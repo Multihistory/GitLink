@@ -835,6 +835,30 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*An annotated tag with an invalid "Signature" fails with badsignature (it failed with an internal libgit2 message). A lightweight tag has no signature, so it doesn't matter there.*)
+
+
+VerificationTest[
+	repo = nestedRepo["create-tag-bad-signature"];
+	head = ToGitObject[repo, "HEAD"];
+	{
+		GitCreateTag[repo, "no-email", "HEAD", "a tag", "Signature" -> <|"Name" -> "A"|>],
+		messageArguments[GitCreateTag[repo, "not-a-signature", "HEAD", "a tag", "Signature" -> "nonsense"]],
+		GitProperties[repo, "Tags"],
+		GitProperties[GitCreateTag[repo, "good", "HEAD", "a tag", "Signature" -> <|"Name" -> "A", "Email" -> "a@example.com"|>], "TagCommitter"][[{"Name", "Email"}]],
+		GitCreateTag[repo, "light", "HEAD", None, "Signature" -> "nonsense"] === head,
+		Sort[GitProperties[repo, "Tags"]]
+	}
+	,
+	{$Failed, {{"Signature"}}, {}, <|"Name" -> "A", "Email" -> "a@example.com"|>, True, {"good", "light"}}
+	,
+	{GitCreateTag::badsignature, GitCreateTag::badsignature}
+	,
+	TestID->"trees-index-refs-create-tag-bad-signature"
+]
+
+
 GitClose /@ DeleteDuplicates[$treesTestRepos];
 Quiet[DeleteDirectory[$TreesTestRoot, DeleteContents->True]];
 
