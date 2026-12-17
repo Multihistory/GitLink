@@ -24,6 +24,12 @@ public:
 	Signature& operator=(const Signature& signature);
 	operator const git_signature*() const { return sig_; }; 
 
+	bool isValid() const { return sig_ != NULL; };
+
+	/// True for the signature specifications that stand for the default identity
+	/// (Automatic, None or {}), as opposed to ones the user gave explicitly.
+	static bool isDefaultSpec(const MLExpr& expr);
+
 	void writeAssociation(MLINK lnk) const;
 	void writeAssociation(MLHelper& helper) const;
 

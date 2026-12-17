@@ -48,3 +48,5 @@ GitPull::noupstream = "GitPull failed to work because no upstream branch is defi
 General::noancfile = "GitLink could not determine an ancestor file for resolving conflicts while merging.";
 General::noconfunc = "A git merge failed, and no conflict functions were found to address the failure.";
 General::incompatexprs = "Encountered inconsistent heads `1` while attempting the \"ChooseBothArguments\" merge handler.";
+(* commits-merges *)
+General::badsignature = "The value of the \"`1`\" option is not a valid signature. Use Automatic, the result of GitSignature, or an Association with string values for \"Name\" and \"Email\" and an optional DateObject for \"TimeStamp\".";

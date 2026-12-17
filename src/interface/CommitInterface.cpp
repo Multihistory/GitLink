@@ -9,6 +9,7 @@
 #include "mathlink.h"
 #include "WolframLibrary.h"
 #include "git2.h"
+#include "git2/sys/errors.h"
 #include "RepoInterface.h"
 #include "CommitInterface.h"
 #include "GitLinkRepository.h"
@@ -66,13 +67,28 @@ EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 	MLString message(lnk);
 	GitTree tree(lnk);
 	MLExpr parentsExpr(lnk);
-	Signature author(repo, lnk);
-	Signature committer(repo, lnk);
-	git_oid treeSHA;
+	MLExpr authorExpr(lnk);
+	MLExpr committerExpr(lnk);
 
 	if (!repo.isValid())
 	{
 		repo.mlHandleError(libData, "GitCommit");
+		MLPutSymbol(lnk, "$Failed");
+		return LIBRARY_NO_ERROR;
+	}
+
+	// Automatic signatures are the default identity of the repo. A signature given explicitly must be
+	// valid: it is not replaced by the default identity.
+	Signature author(repo, authorExpr);
+	Signature committer(repo, committerExpr);
+	const char* badSignatureOption = NULL;
+	if (!author.isValid() && !Signature::isDefaultSpec(authorExpr))
+		badSignatureOption = "AuthorSignature";
+	else if (!committer.isValid() && !Signature::isDefaultSpec(committerExpr))
+		badSignatureOption = "CommitterSignature";
+	if (badSignatureOption)
+	{
+		MLHandleError(libData, "GitCommit", "badsignature", badSignatureOption);
 		MLPutSymbol(lnk, "$Failed");
 		return LIBRARY_NO_ERROR;
 	}
@@ -159,6 +175,7 @@ EXTERN_C DLLEXPORT int GitAheadBehind(WolframLibraryData libData, MLINK lnk)
 
 	const char* error = NULL;
 	const char* param = NULL;
+	git_error_clear();
 	if (!repo.isValid())
 		error = Message::BadRepo;
 	else if (!commit1.isValid() || !commit2.isValid())
@@ -166,7 +183,7 @@ EXTERN_C DLLEXPORT int GitAheadBehind(WolframLibraryData libData, MLINK lnk)
 	else if (git_graph_ahead_behind(&ahead, &behind, repo.repo(), commit1.oid(), commit2.oid()) != 0)
 	{
 		error = Message::GitOperationFailed;
-		param = giterr_last() ? giterr_last()->message : NULL;
+		param = git_error_last()->message;
 	}
 
 	if (error)

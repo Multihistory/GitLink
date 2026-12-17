@@ -7,6 +7,8 @@
  */
 
 #include <stdlib.h>
+#include <math.h>
+#include <time.h>
 
 #include "mathlink.h"
 #include "WolframLibrary.h"
@@ -20,60 +22,145 @@
 #include "RepoInterface.h"
 
 
+/// Converts the date list of a DateObject to a git time. The date list is the wall-clock time in the
+/// DateObject's own time zone, which is either numeric (the normalized form
+/// DateObject[{y, m, d, h, min, s}, "Instant", "Gregorian", tz], or TimeZone -> tz), or else (for
+/// a named time zone, which can't be resolved here) taken to be the local time zone.
+static bool gitTimeFromDateObject(const MLExpr& dateExpr, git_time_t& time, int& offset)
+{
+	if (!dateExpr.testHead("DateObject") || dateExpr.length() < 1)
+		return false;
+	MLExpr dateList = dateExpr.part(1);
+	int dateLength = dateList.isList() ? dateList.length() : 0;
+	if (dateLength < 1)
+		return false;
+
+	struct tm fields = { 0, 0, 0, 1, 0, 0, 0, 0, -1};
+	fields.tm_year = dateList.part(1).asInt() - 1900;
+	if (dateLength >= 2)
+		fields.tm_mon = dateList.part(2).asInt() - 1;
+	if (dateLength >= 3)
+		fields.tm_mday = dateList.part(3).asInt();
+	if (dateLength >= 4)
+	{
+		fields.tm_hour = dateList.part(4).asInt();
+		if (dateLength >= 5)
+			fields.tm_min = dateList.part(5).asInt();
+		if (dateLength >= 6)
+			fields.tm_sec = (int) floor(dateList.part(6).asDouble()); // like UnixTime, drop fractions of a second
+	}
+	else if (dateExpr.length() >= 2 && dateExpr.part(2).testHead("TimeObject") && dateExpr.part(2).part(1).isList())
+	{
+		MLExpr timeList = dateExpr.part(2).part(1);
+		if (timeList.length() >= 1)
+			fields.tm_hour = timeList.part(1).asInt();
+		if (timeList.length() >= 2)
+			fields.tm_min = timeList.part(2).asInt();
+		if (timeList.length() >= 3)
+			fields.tm_sec = (int) floor(timeList.part(3).asDouble());
+	}
+
+	bool haveTimeZone = false;
+	double timeZone = 0.;
+	for (int i = 2; i <= dateExpr.length(); i++)
+	{
+		MLExpr arg = dateExpr.part(i);
+		if (arg.isReal() || arg.isInteger())
+		{
+			timeZone = arg.asDouble();
+			haveTimeZone = true;
+			break;
+		}
+		if (arg.isRule() && arg.part(1).testSymbol("TimeZone"))
+		{
+			MLExpr zone = arg.part(2);
+			if (zone.isReal() || zone.isInteger())
+			{
+				timeZone = zone.asDouble();
+				haveTimeZone = true;
+			}
+			break;
+		}
+	}
+
+	// The fields, read as UTC. timegm and mktime normalize their argument, so each gets a copy.
+	struct tm utcFields = fields;
+#if WIN
+	time_t fieldsAsUTC = _mkgmtime(&utcFields);
+#else
+	time_t fieldsAsUTC = timegm(&utcFields);
+#endif
+	if (haveTimeZone)
+	{
+		time = (git_time_t) fieldsAsUTC - (git_time_t) llround(timeZone * 3600.);
+		offset = (int) lround(timeZone * 60.);
+	}
+	else
+	{
+		struct tm localFields = fields;
+		time_t localTime = mktime(&localFields);
+		time = (git_time_t) localTime;
+		offset = (int) ((fieldsAsUTC - localTime) / 60);
+	}
+	return true;
+}
+
 Signature::Signature()
 {
+	git_config* config = NULL;
+	git_config* snapshot = NULL;
 	const char* name = NULL;
 	const char* email = NULL;
-	git_config* config;
-	git_buf buf = GIT_BUF_INIT_CONST(NULL, 0);
 
-	if (git_config_open_default(&config))
-		return;
-
-	if (!git_config_get_string_buf(&buf, config, "user.name"))
-	{
-		name = strdup(buf.ptr);
-		git_buf_free(&buf);
-		buf = GIT_BUF_INIT_CONST(NULL, 0);
-	}
-	if (!git_config_get_string_buf(&buf, config, "user.email"))
-	{
-		email = strdup(buf.ptr);
-		git_buf_free(&buf);
-	}
-
-	if (name && email)
+	// the strings returned by git_config_get_string live as long as the snapshot
+	if (git_config_open_default(&config) == 0 && git_config_snapshot(&snapshot, config) == 0 &&
+		git_config_get_string(&name, snapshot, "user.name") == 0 &&
+		git_config_get_string(&email, snapshot, "user.email") == 0)
 		git_signature_now(&sig_, name, email);
-	if (name)
-		free((void*)name);
-	if (email)
-		free((void*)email);
+	git_config_free(snapshot);
 	git_config_free(config);
 }
 
 Signature::Signature(const Signature& signature)
 {
-	git_signature_dup(&sig_, signature.sig_);
+	if (signature.sig_)
+		git_signature_dup(&sig_, signature.sig_);
 }
 
 Signature::Signature(const GitLinkRepository& repo)
 {
-	git_signature_default(&sig_, const_cast<git_repository*>(repo.repo()));
+	// git_signature_default crashes with a NULL repo
+	if (repo.isValid())
+		git_signature_default(&sig_, const_cast<git_repository*>(repo.repo()));
 	if (sig_ == NULL)
 		*this = Signature();
 }
 
+bool Signature::isDefaultSpec(const MLExpr& expr)
+{
+	return expr.isNull() || expr.testSymbol("Automatic") || expr.testSymbol("None") ||
+		(expr.isList() && expr.length() == 0);
+}
+
 Signature::Signature(const GitLinkRepository& repo, const MLExpr& expr)
 {
-	if (expr.testSymbol("Automatic") || expr.testSymbol("None") || (expr.isList() && expr.length() == 0))
+	if (isDefaultSpec(expr))
 		*this = Signature(repo);
 	else
 		*this = Signature(expr);
 }
 
+/// Makes the signature given by expr, or leaves it invalid (NULL) if expr doesn't specify one: an
+/// explicitly given signature is never replaced by the default identity. expr is either
+/// - the argument list of GitSignature: {} (the default identity), {repo} (the identity configured for
+///   repo), or {repo, commit} (the author of commit; {repo, commit, "Committer"} gives its committer),
+/// - a GitRepo, for the identity configured for it, or
+/// - an Association with string values for "Name" and "Email", and a DateObject for "TimeStamp"
+///   (now if the key is missing, Automatic or None).
 Signature::Signature(const MLExpr& expr)
 {
 	MLExpr e = expr;
+	bool isArgumentList = false;
 
 	if (e.isList())
 	{
@@ -83,7 +170,10 @@ Signature::Signature(const MLExpr& expr)
 			return;
 		}
 		else if (expr.length() == 1)
+		{
 			e = e.part(1);
+			isArgumentList = true;
+		}
 		else if (expr.length() >= 2)
 		{
 			GitLinkRepository repo(expr.part(1));
@@ -93,10 +183,10 @@ Signature::Signature(const MLExpr& expr)
 
 			if (c == NULL)
 				return;
-			if (expr.length() >= 3 && expr.part(3).testString("Author"))
-				s = git_commit_author(c);
-			else
+			if (expr.length() >= 3 && expr.part(3).testString("Committer"))
 				s = git_commit_committer(c);
+			else
+				s = git_commit_author(c);
 			git_signature_dup(&sig_, s);
 			return;
 		}
@@ -121,64 +211,34 @@ Signature::Signature(const MLExpr& expr)
 				timeExpr = value;
 		}
 
-		const char* name = nameExpr.asString();
-		const char* email = emailExpr.asString();
-		time_t timeStamp = 0;
+		// the strings live as long as nameExpr and emailExpr
+		const char* name = nameExpr.isString() ? nameExpr.asString() : NULL;
+		const char* email = emailExpr.isString() ? emailExpr.asString() : NULL;
+		git_time_t timeStamp = 0;
 		int offset = 0;
-		if (timeExpr.testHead("DateObject") && timeExpr.length() >= 1 &&
-			timeExpr.part(1).isList() && timeExpr.part(1).length() >= 3)
-		{
-			double timeZone = 0.;
-			struct tm local_tm = { 0, 0, 0, 1, 0, 0, 0, 0, -1};
-			local_tm.tm_mday = timeExpr.part(1).part(3).asInt();
-			local_tm.tm_mon = timeExpr.part(1).part(2).asInt() - 1;
-			local_tm.tm_year = timeExpr.part(1).part(1).asInt() - 1900;
+		bool useNow = timeExpr.isNull() || timeExpr.testSymbol("Automatic") || timeExpr.testSymbol("None");
 
-			if (timeExpr.part(1).length() >= 4)
-			{
-				local_tm.tm_hour = timeExpr.part(1).part(4).asInt();
-				if (timeExpr.part(1).length() >= 5)
-					local_tm.tm_min = timeExpr.part(1).part(5).asInt();
-				if (timeExpr.part(1).length() >= 6)
-					local_tm.tm_sec = timeExpr.part(1).part(6).asInt();
-			}
-			else if (timeExpr.part(2).testHead("TimeObject") && timeExpr.part(2).part(1).isList())
-			{
-				if (timeExpr.part(2).part(1).length() >= 1)
-					local_tm.tm_hour = timeExpr.part(2).part(1).part(1).asInt();
-				if (timeExpr.part(2).part(1).length() >= 2)
-					local_tm.tm_min = timeExpr.part(2).part(1).part(2).asInt();
-				if (timeExpr.part(2).part(1).length() >= 3)
-					local_tm.tm_sec = timeExpr.part(2).part(1).part(3).asInt();
-			}
-			for (int i = 2; i <= timeExpr.length(); i++)
-			{
-				if (timeExpr.part(i).isReal() || timeExpr.part(i).isInteger())
-				{
-					timeZone = timeExpr.part(i).asDouble();
-					break;
-				}
-				if (timeExpr.part(i).isRule() && timeExpr.part(i).part(1).testSymbol("TimeZone"))
-				{
-					timeZone = timeExpr.part(i).part(2).asDouble();
-					break;
-				}
-			}
-			offset = 60 * timeZone;
-			timeStamp = mktime(&local_tm);
+		// git_signature_new rejects empty names and emails, and ones with angle brackets
+		if (name && email)
+		{
+			if (useNow)
+				git_signature_now(&sig_, name, email);
+			else if (gitTimeFromDateObject(timeExpr, timeStamp, offset))
+				git_signature_new(&sig_, name, email, timeStamp, offset);
 		}
-		if (timeStamp && name && email)
-			git_signature_new(&sig_, name, email, timeStamp, offset);
 	}
-	else if (e.isInteger())
-		*this = Signature(GitLinkRepository(e));
-	if (sig_ == NULL)
-		*this = Signature();
+	else if (e.testHead("GitRepo") || (isArgumentList && e.isString()))
+	{
+		GitLinkRepository repo(e);
+		if (repo.isValid())
+			*this = Signature(repo);
+	}
 }
 
 Signature::Signature(const git_signature* signature)
 {
-	git_signature_dup(&sig_, signature);
+	if (signature)
+		git_signature_dup(&sig_, signature);
 }
 
 Signature& Signature::operator=(const Signature& signature)
