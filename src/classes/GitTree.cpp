@@ -36,9 +36,9 @@ GitTree::GitTree(const GitLinkRepository& repo, git_index* index)
 {
 	// fails, e.g., if the index has conflicts
 	if (git_index_write_tree_to(&oid_, index, repo.repo()) != 0)
-		errCode_ = Message::CantWriteTree;
+		setError(Message::CantWriteTree);
 	else if (git_tree_lookup(&tree_, repo.repo(), &oid_) != 0)
-		errCode_ = Message::NoTree;
+		setError(Message::NoTree);
 }
 
 GitTree::GitTree(const GitLinkRepository& repo, const char* reference)
@@ -77,9 +77,9 @@ GitTree::GitTree(const MLExpr& expr)
 	{
 		const char* sha = e.asString();
 		if (git_oid_fromstr(&oid_, sha) != 0)
-			errCode_ = Message::BadSHA;
+			setError(Message::BadSHA);
 		else if (git_tree_lookup(&tree_, repo_.repo(), &oid_) != 0)
-			errCode_ = Message::NoTree;
+			setError(Message::NoTree);
 	}
 }
 

@@ -48,6 +48,7 @@ RepoStatus::RepoStatus(GitLinkRepository& repo, bool doRenames, bool includeIgno
 void RepoStatus::updateStatus()
 {
 	isValid_ = false;
+	clearError();
 	indexStatus_.clear();
 	workingTreeStatus_.clear();
 
@@ -58,7 +59,7 @@ void RepoStatus::updateStatus()
 	}
 	if (git_repository_is_bare(repo_.repo()))
 	{
-		errCode_ = Message::BareRepo;
+		setError(Message::BareRepo);
 		return;
 	}
 
@@ -102,14 +103,14 @@ void RepoStatus::updateStatus()
 
 	if (getStatus(indexStatus_))
 	{
-		errCode_ = Message::NoIndex;
+		setError(Message::NoIndex);
 		return;
 	}
 
 	options.show = GIT_STATUS_SHOW_WORKDIR_ONLY;
 	if (getStatus(workingTreeStatus_))
 	{
-		errCode_ = Message::NoWorkingTree;
+		setError(Message::NoWorkingTree);
 		return;
 	}
 	isValid_ = true;

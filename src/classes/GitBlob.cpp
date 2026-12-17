@@ -33,9 +33,9 @@ GitBlob::GitBlob(const MLExpr& expr)
 	{
 		const char* sha = e.asString();
 		if (git_oid_fromstr(&oid_, sha) != 0)
-			errCode_ = Message::BadSHA;
+			setError(Message::BadSHA);
 		else if (git_blob_lookup(&blob_, repo_.repo(), &oid_) != 0)
-			errCode_ = Message::NoBlob;
+			setError(Message::NoBlob);
 	}
 }
 
@@ -53,14 +53,13 @@ GitBlob::GitBlob(const GitLinkRepository& repo, MLINK lnk, const char* format)
 	}
 	if (!utf && strcmp(format, "ByteString") != 0)
 	{
-		errCode_ = Message::BadFormat;
-		errCodeParam_ = strdup(format);
+		setError(Message::BadFormat, format);
 		return;
 	}
 	// e.g., $Failed from a failed ExportString (MLGetByteString would give the symbol's name)
 	if (!data.isString())
 	{
-		errCode_ = Message::InvalidArguments;
+		setError(Message::InvalidArguments);
 		return;
 	}
 
@@ -68,15 +67,14 @@ GitBlob::GitBlob(const GitLinkRepository& repo, MLINK lnk, const char* format)
 	const unsigned char* bytes = NULL;
 	int len = 0, unused;
 	if (!(utf ? MLGetUTF8String(dataLink, &bytes, &len, &unused) : MLGetByteString(dataLink, &bytes, &len, 0)))
-		errCode_ = Message::InvalidArguments;
+		setError(Message::InvalidArguments);
 	else
 	{
 		git_error_clear();
 		if (git_blob_create_from_buffer(&oid_, repo.repo(), bytes, len) != 0 ||
 			git_blob_lookup(&blob_, repo.repo(), &oid_) != 0)
 		{
-			errCode_ = Message::GitOperationFailed;
-			errCodeParam_ = strdup(gitErrorMessage("the blob could not be written"));
+			setError(Message::GitOperationFailed, gitErrorMessage("the blob could not be written"));
 		}
 
 		if (utf)

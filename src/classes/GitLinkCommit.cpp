@@ -65,7 +65,7 @@ GitLinkCommit::GitLinkCommit(const GitLinkRepository& repo, const MLExpr& expr)
 	}
 
 	if (!valid_)
-		errCode_ = repo.isValid() ? Message::BadCommitish : Message::BadRepo;
+		setError(repo.isValid() ? Message::BadCommitish : Message::BadRepo);
 }
 
 GitLinkCommit::GitLinkCommit(const GitLinkRepository& repo, const char* refName)
@@ -100,7 +100,7 @@ GitLinkCommit::GitLinkCommit(const GitLinkRepository& repo, const char* refName)
 	}
 
 	if (!valid_)
-		errCode_ = repo.isValid() ? Message::BadCommitish : Message::BadRepo;
+		setError(repo.isValid() ? Message::BadCommitish : Message::BadRepo);
 }
 
 GitLinkCommit::GitLinkCommit(const GitLinkRepository& repo, const git_oid* oid)
@@ -125,31 +125,31 @@ GitLinkCommit::GitLinkCommit(const GitLinkRepository& repo, const GitTree& tree,
 		author = committer;
 
 	if (!repo.isValid())
-		errCode_ = Message::BadRepo;
+		setError(Message::BadRepo);
 	else if (!tree.isValid())
-		errCode_ = Message::NoTree;
+		setError(Message::NoTree);
 	else if (!message)
-		errCode_ = Message::NoMessage;
+		setError(Message::NoMessage);
 	else if (committer == NULL)
-		errCode_ = Message::NoDefaultUserName;
+		setError(Message::NoDefaultUserName);
 	else if (!parents.isValid())
-		errCode_ = Message::NoParent;
+		setError(Message::NoParent);
 	else
 	{
 		if (!git_commit_create(&oid_, repo.repo(), NULL, author, committer,
 								NULL, message, tree, parents.size(), parents.commits()))
 			valid_ = true;
 		else
-			errCode_ = Message::GitCommitError;
+			setError(Message::GitCommitError);
 	}
 }
 
 GitLinkCommit::GitLinkCommit(const GitLinkCommit& commit)
-	: repo_(commit.repo_)
+	: GitLinkSuperClass(commit)
+	, repo_(commit.repo_)
 	, valid_(commit.valid_)
 	, notSpec_(commit.notSpec_)
 {
-	errCode_ = commit.errCode_;
 	git_oid_cpy(&oid_, &commit.oid_);
 }
 
@@ -267,30 +267,27 @@ bool GitLinkCommit::createBranch(const char* branchName, bool force)
 	if (!isValid())
 		return false;
 
-	errCode_ = errCodeParam_ = NULL;
+	clearError();
 	git_reference* ref;
 
 	const git_signature* committer = repo_.committer();
 	if (committer == NULL)
 	{
-		errCode_ = Message::NoDefaultUserName;
+		setError(Message::NoDefaultUserName);
 		return false;
 	}
 	int err = git_branch_create(&ref, repo_.repo(), branchName, commit(), force);
 	if (err == GIT_EINVALIDSPEC)
 	{
-		errCode_ = Message::InvalidSpec;
-		errCodeParam_ = strdup(branchName);
+		setError(Message::InvalidSpec, branchName);
 	}
 	else if (err == GIT_EEXISTS)
 	{
-		errCode_ = Message::RefExists;
-		errCodeParam_ = strdup(branchName);
+		setError(Message::RefExists, branchName);
 	}
 	else if (err != 0)
 	{
-		errCode_ = Message::BranchNotCreated;
-		errCodeParam_ = strdup(git_error_last()->message);
+		setError(Message::BranchNotCreated, git_error_last()->message);
 	}
 
 	if (!err)
@@ -352,7 +349,7 @@ GitLinkCommitDeque::GitLinkCommitDeque(const GitLinkRepository& repo, MLExpr exp
 		isValid_ = isValid_ && c.isValid();
 	}
 	if (!isValid_)
-		errCode_ = Message::BadCommitish;
+		setError(Message::BadCommitish);
 }
 
 GitLinkCommitDeque& GitLinkCommitDeque::operator=(const GitLinkCommitDeque& theDeque)
@@ -361,6 +358,7 @@ GitLinkCommitDeque& GitLinkCommitDeque::operator=(const GitLinkCommitDeque& theD
 	for (const GitLinkCommit& c : theDeque)
 		push_back(c);
 	isValid_ = theDeque.isValid_;
+	propagateError(theDeque);
 	return *this;
 }
 
