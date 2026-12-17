@@ -100,6 +100,30 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*GitSignature[repo, ref, "Author"] and GitSignature[repo, ref, "Committer"] give either signature of a commit. Without the third argument, it gives the author.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["signature-roles"], author, committer, commit, result},
+		author = <|"Name" -> "Author", "Email" -> "author@example.com",
+			"TimeStamp" -> DateObject[{2020, 1, 1, 0, 0, 0}, TimeZone -> 1.]|>;
+		committer = <|"Name" -> "Committer", "Email" -> "committer@example.com",
+			"TimeStamp" -> DateObject[{2021, 1, 1, 0, 0, 0}, TimeZone -> -2.]|>;
+		commit = GitCommit[repo, "roles", ToGitObject[repo, "master"]["Tree"], {},
+			"AuthorSignature" -> author, "CommitterSignature" -> committer];
+		result = {GitSignature[repo, GitSHA[commit], "Author"], GitSignature[repo, GitSHA[commit], "Committer"],
+			GitSignature[repo, GitSHA[commit]]};
+		GitClose[repo];
+		result
+	],
+	{<|"Name" -> "Author", "Email" -> "author@example.com", "TimeStamp" -> DateObject[{2020, 1, 1, 0, 0, 0}, TimeZone -> 1.]|>,
+		<|"Name" -> "Committer", "Email" -> "committer@example.com", "TimeStamp" -> DateObject[{2021, 1, 1, 0, 0, 0}, TimeZone -> -2.]|>,
+		<|"Name" -> "Author", "Email" -> "author@example.com", "TimeStamp" -> DateObject[{2020, 1, 1, 0, 0, 0}, TimeZone -> 1.]|>},
+	TestID -> "wolfram-language-signature-roles"
+]
+
+
 (* ::Subsection:: *)
 (*Merges*)
 

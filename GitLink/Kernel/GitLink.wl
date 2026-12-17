@@ -393,6 +393,7 @@ GitAheadBehind[repo_GitRepo, local_GitObject, remote_String] :=
 GitSignature[] := GL`GitSignature[];
 GitSignature[repo_GitRepo] := GL`GitSignature[repo["GitDirectory"]];
 GitSignature[repo_GitRepo, ref_String] := GL`GitSignature[repo["GitDirectory"], ref];
+GitSignature[repo_GitRepo, ref_String, role:("Author" | "Committer")] := GL`GitSignature[repo["GitDirectory"], ref, role];
 
 
 GitType[GitObject[sha_String, repo_GitRepo]] := GL`GitType[repo["GitDirectory"], sha];
