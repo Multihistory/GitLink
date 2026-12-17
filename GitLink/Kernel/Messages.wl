@@ -51,3 +51,6 @@ General::incompatexprs = "Encountered inconsistent heads `1` while attempting th
 
 (* remote *)
 General::notowner = "GitLink can't open the repository at \"`1`\" because it is owned by another user. If you trust it, add it to git's safe.directory setting, e.g., with 'git config --global --add safe.directory <path>'.";
+
+(* trees-index-refs *)
+General::barerepo = "The operation cannot be performed on a bare repo.";

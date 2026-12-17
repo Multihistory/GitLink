@@ -16,11 +16,17 @@ public:
 class RepoStatus : public GitLinkSuperClass
 {
 public:
-	RepoStatus(GitLinkRepository& repo, bool doRenames, bool includeIgnored = false, bool recurseUntrackedDirs = false);
+	/// recurseIgnoredDirs lists the files in ignored directories, rather than the directories (only matters if
+	/// includeIgnored is true). A pathspec limits the status to the paths it matches.
+	RepoStatus(GitLinkRepository& repo, bool doRenames, bool includeIgnored = false, bool recurseUntrackedDirs = false,
+		bool recurseIgnoredDirs = false, const char* pathspec = NULL);
 
 	bool isValid() { return isValid_; };
 	void updateStatus();
-	void writeStatus(MLINK lnk);
+	void writeStatus(MLINK lnk) const;
+	/// whether checking out filePath could overwrite changes in the index or the working tree: filePath, a file
+	/// at one of its parent directories, or anything in a directory at filePath has changes, or something exists
+	/// at filePath in an untracked directory
 	bool fileChanged(const std::string& filePath);
 	void convertFileNamesToLower(WolframLibraryData libData);
 	FileNameSet allFileNames();
@@ -30,12 +36,16 @@ private:
 	bool doRenames_;
 	bool includeIgnored_;
 	bool recurseUntrackedDirs_;
+	bool recurseIgnoredDirs_;
+	bool hasPathspec_;
+	std::string pathspec_;
 	GitLinkRepository& repo_;
 	FileStatusMap indexStatus_;
 	FileStatusMap workingTreeStatus_;
 
 
-	void writeFiles_(MLHelper& helper, const char* keyName, git_status_t status);
+	void writeFiles_(MLHelper& helper, const char* keyName, git_status_t status) const;
+	bool untrackedPathExists_(const std::string& filePath, size_t untrackedDirLength) const;
 
 	static int statusCallback_(const char* path, unsigned int status_flags, void* payload);
 };
