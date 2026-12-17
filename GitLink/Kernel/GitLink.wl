@@ -1392,16 +1392,24 @@ any code. Parsing evaluates linear syntax with \* (\!\(\*...\)) outside of strin
 a placeholder character before parsing, and restored in strings afterwards. It gives Missing["NotInert"] for text
 with a \! outside of strings, or which could give a \! or a backslash in another way, or which has the placeholder
 already.
+
+The parser joins the lines of a line continuation (a backslash at the end of a line, and the spaces and tabs at the
+start of the next one), also in the middle of an escape such as \:f7c1, so the text is checked with its line
+continuations removed too. Removing them can make new ones (from a backslash before one), so they are removed until
+none are left, and the text is checked after each round. That can only refuse more text, never less.
 *)
 $linearSyntaxStart = FromCharacterCode[16^^F7C1];
 $linearSyntaxPlaceholder = FromCharacterCode[16^^FDD0];
 $linearSyntaxUnsafeText = RegularExpression[
 	"(?i)" <> $linearSyntaxStart <> "|" <> $linearSyntaxPlaceholder <>
 	"|\\\\(:f7c1|\\|00f7c1|:fdd0|\\|00fdd0|:005c|\\.5c|\\|00005c|134|\\[RawBackslash\\])"];
+$lineContinuation = "\\" ~~ ("\r\n" | "\n" | "\r") ~~ (" " | "\t") ...;
 
 heldWithoutLinearSyntax[text_String] :=
 	Module[{held},
-		If[StringContainsQ[text, $linearSyntaxUnsafeText], Return[Missing["NotInert"]]];
+		If[AnyTrue[FixedPointList[StringReplace[#, $lineContinuation -> ""]&, text],
+				StringContainsQ[#, $linearSyntaxUnsafeText]&],
+			Return[Missing["NotInert"]]];
 		held = ToExpression[StringReplace[text, "\\!" -> "\\:fdd0"], InputForm, HoldComplete];
 		If[StringContainsQ[text, "\\!"],
 			(* _String also matches expressions such as String[code], which StringReplace would evaluate. *)
