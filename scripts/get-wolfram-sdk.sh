@@ -144,7 +144,7 @@ MacOSX-ARM64 | MacOSX-x86-64)
   installation="$(dirname "$(dirname "$(dirname "${includeDirectory}")")")"
   echo "Wolfram installation in the disk image: ${installation}"
   # The files are sealed in the code signature of the app they're in, which must be Wolfram Research's (Apple team
-  # D2Y8ST33G6). (Checking every file it seals takes a minute or so.)
+  # D2Y8ST33G6). (Checking every file it seals can take a few minutes.)
   app="$(dirname "${installation}")"
   requirement='anchor apple generic and certificate leaf[subject.OU] = "D2Y8ST33G6"'
   if ! codesign --verify --strict -R "=${requirement}" "${app}"; then
