@@ -68,6 +68,7 @@ GitLink`Private`handleConflicts::importerr = "A conflict function could not impo
 GitLink`Private`handleConflicts::conflict = "The \"ChooseBothArguments\" conflict function found an argument which was changed differently in both versions.";
 GitLink`Private`handleConflicts::signednb = "Signed notebooks cannot be merged.";
 GitLink`Private`handleConflicts::nbmergefail = "The \"StandardNotebookMerge\" conflict function could not merge the notebooks.";
+GitLink`Private`handleConflicts::notinert = "The \"StandardNotebookMerge\" conflict function did not merge the notebooks, as reading one of them could run code in it.";
 GitLink`Private`conflictHandler::unknownmergetype = "\"`1`\" is not a known conflict function.";
 
 (* commits-merges *)

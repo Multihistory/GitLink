@@ -1333,16 +1333,21 @@ Catch[Module[{ancestor, our, their, repo, merged, notebookSignedQ},
 	If[Not[conflict["OurFileName"] === conflict["TheirFileName"] === conflict["AncestorFileName"]],
 		Message[handleConflicts::invassoc]; Throw[$Failed, conflictHandler]];
 
+	{ancestor, our, their} = GitReadBlob[#, "String"]& /@ {ancestor, our, their};
+	If[MemberQ[{ancestor, our, their}, Except[_String]],
+		Message[handleConflicts::gitreadbloberr]; Throw[$Failed, conflictHandler]];
+
 	(* If any of the notebook files are signed, don't attempt the merge *)
 	notebookSignedQ[str_String] :=
 		StringLength[str] > 300 && StringContainsQ[StringTake[str, -300], "(* NotebookSignature"];
-	notebookSignedQ[other_] := False;
-	If[AnyTrue[notebookSignedQ] @ {
-		GitReadBlob[ancestor, "String"], GitReadBlob[our, "String"], GitReadBlob[their, "String"]},
+	If[AnyTrue[{ancestor, our, their}, notebookSignedQ],
 		Message[handleConflicts::signednb]; Throw[$Failed, conflictHandler] ];
 
 	StandardNotebookBlock[
-		{ancestor, our, their} = GitReadBlob[#, "NB"]& /@ {ancestor, our, their};
+		(* The notebooks may come from anyone, so they are not imported, which would run any code in them. *)
+		{ancestor, our, their} = inertNotebook /@ {ancestor, our, their};
+		If[MemberQ[{ancestor, our, their}, _Missing],
+			Message[handleConflicts::notinert]; Throw[$Failed, conflictHandler]];
 		If[MemberQ[{ancestor, our, their}, Except[_Notebook]],
 			Message[handleConflicts::gitreadbloberr]; Throw[$Failed, conflictHandler]];
 
@@ -1375,6 +1380,128 @@ StandardNotebookBlock[expr_] :=
 		eRule[name_, value_] := Block[{$eRule = True}, Rule[name, value]];
 		expr
 	]
+
+
+(*
+inertNotebook[str] gives the notebook expression in the notebook file contents str, as importing it in
+StandardNotebookBlock would, but without running any code in it. It gives $Failed if str is not a notebook, and
+Missing["NotInert"] if reading it could run code, rather than only rebuild the notebook from data.
+
+Parsing evaluates linear syntax with \* (\!\(\*...\)) outside of strings, so each \! is replaced with a
+placeholder character before parsing, and restored in strings afterwards. Text which could give a \! or a
+backslash in another way, or which has the placeholder already, is not parsed.
+
+The code which runs in StandardNotebookBlock uses :> rather than -> for rules whose right-hand sides are to be
+evaluated, as Rule holds them there.
+*)
+$linearSyntaxStart = FromCharacterCode[16^^F7C1];
+$linearSyntaxPlaceholder = FromCharacterCode[16^^FDD0];
+$linearSyntaxUnsafeText = RegularExpression[
+	"(?i)" <> $linearSyntaxStart <> "|" <> $linearSyntaxPlaceholder <>
+	"|\\\\(:f7c1|\\|00f7c1|:fdd0|\\|00fdd0|:005c|\\.5c|\\|00005c|134|\\[RawBackslash\\])"];
+
+inertNotebook[str_String] :=
+	Module[{text = StringReplace[str, "\r\n" -> "\n"] (* as importing does *), held},
+		If[StringContainsQ[text, $linearSyntaxUnsafeText], Return[Missing["NotInert"]]];
+		held = Quiet[ToExpression[StringReplace[text, "\\!" -> "\\:fdd0"], InputForm, HoldComplete]];
+		If[StringContainsQ[text, "\\!"],
+			held = held /. s_String :> With[{restored = StringReplace[s,
+				{"\\:fdd0" :> "\\!", $linearSyntaxPlaceholder :> $linearSyntaxStart}]}, restored /; True];
+			(* a \! outside of strings, which ends up in a symbol *)
+			If[!FreeQ[held, s_Symbol /; AtomQ[Unevaluated[s]] &&
+					StringContainsQ[SymbolName[Unevaluated[s]], $linearSyntaxPlaceholder]],
+				Return[Missing["NotInert"]]]];
+		held = Replace[held, h_HoldComplete :> DeleteCases[h, Null]];
+		Which[
+			!MatchQ[held, HoldComplete[Notebook[_List, ___]]], $Failed,
+			!inertExpressionQ[held], Missing["NotInert"],
+			True, ReleaseHold[held]
+		]
+	]
+
+
+(*
+inertExpressionQ[HoldComplete[expr]] tests whether evaluating expr in StandardNotebookBlock can only rebuild expr
+from data, without running code. Each part of expr which is evaluated must be a string, a number, a symbol without
+a value, CompressedData of such an expression, or an expression whose head is a symbol in $inertNotebookHeads
+(given with its context, unless it is System`), or Association, Rule or RuleDelayed.
+*)
+$inertNotebookHeads = {"ActionMenuBox", "AdjustmentBox", "AnimatorBox", "Arrow3DBox", "ArrowBox", "Axis3DBox",
+	"AxisBox", "BezierCurve3DBox", "BezierCurveBox", "BoxData", "BSplineCurve3DBox", "BSplineCurveBox",
+	"BSplineSurface3DBox", "ButtonBox", "Cell", "CellGroupData", "CheckboxBox", "CircleBox", "CMYKColor",
+	"ColorSetterBox", "ConeBox", "ConicHullRegion3DBox", "ConicHullRegionBox", "CounterBox", "CuboidBox",
+	"CylinderBox", "Directive", "DiskBox", "Dynamic", "DynamicBox", "DynamicModuleBox", "DynamicWrapperBox",
+	"ErrorBox", "EventHandlerTag", "FrontEnd`FileName", "FilledCurveBox", "FormBox", "FractionBox", "FrameBox",
+	"Function", "GeometricTransformation3DBox", "GeometricTransformationBox", "Graphics3DBox", "GraphicsBox",
+	"GraphicsComplex3DBox", "GraphicsComplexBox", "GraphicsData", "GraphicsGridBox", "GraphicsGroup3DBox",
+	"GraphicsGroupBox", "GrayLevel", "GridBox", "HexahedronBox", "HoldComplete", "Hue", "InputFieldBox", "Inset3DBox",
+	"InsetBox", "InterpretationBox", "Dataset`InterpretDataset", "InterpretTemplate", "ItemBox", "JoinedCurveBox",
+	"LabeledGraphicsBox", "Line3DBox", "LineBox", "List", "ListPickerBox", "LocatorBox", "LocatorPaneBox",
+	"MouseAppearanceTag", "NamespaceBox", "Notebook", "Opacity", "OpenerBox", "OptionValueBox", "OutputFormData",
+	"OverlayBox", "OverscriptBox", "PaneBox", "PanelBox", "PaneSelectorBox", "Point3DBox", "PointBox", "Polygon3DBox",
+	"PolygonBox", "PolyhedronBox", "PopupMenuBox", "PrismBox", "ProgressIndicatorBox", "PyramidBox", "RadicalBox",
+	"RadioButtonBox", "Raster3DBox", "RasterBox", "RawData", "RectangleBox", "RGBColor", "RotationBox", "RowBox",
+	"SetterBox", "Slider2DBox", "SliderBox", "SphereBox", "SqrtBox", "StyleBox", "StyleData", "SubscriptBox",
+	"SubsuperscriptBox", "SuperscriptBox", "TableViewBox", "TabViewBox", "TagBox", "TemplateBox", "TemplateSlot",
+	"TetrahedronBox", "Text3DBox", "TextBox", "TextData", "TogglerBox", "TooltipBox", "TubeBezierCurveBox", "TubeBox",
+	"TubeBSplineCurveBox", "UnderoverscriptBox", "UnderscriptBox", "ValueBox"};
+
+inertExpressionQ[held_HoldComplete] :=
+	Block[{$inertHeads = <||>},
+		Catch[Module[{stack = {held, {}}, expr},
+			While[stack =!= {},
+				{expr, stack} = stack;
+				Scan[(stack = {#, stack})&, Replace[evaluatedParts[expr], $Failed :> Throw[False, inertExpressionQ]]]
+			];
+			True
+		], inertExpressionQ]
+	]
+
+(* evaluatedParts[HoldComplete[expr]] gives the parts of expr which evaluating expr evaluates, each in HoldComplete,
+   if evaluating expr does nothing else but rebuild it from them. Otherwise, it gives $Failed. Patterns like _String
+   also match expressions such as String[...], which is why atoms are tested with AtomQ, without evaluating them. *)
+evaluatedParts[HoldComplete[atom:(_String | _Integer | _Real)]] /; AtomQ[Unevaluated[atom]] := {};
+evaluatedParts[HoldComplete[symbol_Symbol]] /; AtomQ[Unevaluated[symbol]] :=
+	If[StringStartsQ[SymbolName[Unevaluated[symbol]], "$"] || Quiet[OwnValues[symbol]] =!= {} ||
+		MemberQ[Attributes[symbol], Stub], $Failed, {}];
+evaluatedParts[HoldComplete[CompressedData[data_String]]] /; AtomQ[Unevaluated[data]] :=
+	Replace[Quiet[Uncompress[data, HoldComplete]], {uncompressed:HoldComplete[_] :> {uncompressed}, _ :> $Failed}];
+(* the tag of a TagBox in a Manipulate output, which has a value only with more arguments *)
+evaluatedParts[HoldComplete[Manipulate`InterpretManipulate[n_Integer]]] /; AtomQ[Unevaluated[n]] := {};
+(* Association evaluates its arguments, though it holds them. *)
+evaluatedParts[HoldComplete[Association[args___]]] := HoldComplete /@ Unevaluated[{args}];
+(* In StandardNotebookBlock, Rule holds its value, as RuleDelayed does, unless it is a CharacterEncoding or a
+   LinkProtocol setting. The value is checked as if it were evaluated if the left-hand side might evaluate to one
+   of those, or if it is a rule, which NotebookMerge3 might delete. *)
+evaluatedParts[HoldComplete[(Rule | RuleDelayed)[lhs_, rest___]]] :=
+	If[MatchQ[Unevaluated[lhs], CharacterEncoding | LinkProtocol | _CompressedData | _Rule | _RuleDelayed],
+		HoldComplete /@ Unevaluated[{lhs, rest}],
+		heldParts[{HoldComplete[lhs]}, HoldComplete /@ Unevaluated[{rest}], _Evaluate]];
+(* The same goes for the first argument of other heads which hold the rest of their arguments. A Sequence in the
+   first argument of a head which holds only that one would take the rest of its arguments out of it. *)
+evaluatedParts[HoldComplete[head_Symbol[args___]]] /; AtomQ[Unevaluated[head]] && inertHeadQ[head] :=
+	With[{parts = HoldComplete /@ Unevaluated[{args}], attributes = Attributes[head]},
+		With[{first = Take[parts, Min[1, Length[parts]]], rest = Drop[parts, Min[1, Length[parts]]]},
+			Which[
+				MemberQ[attributes, HoldAllComplete], {},
+				MemberQ[attributes, HoldAll], heldParts[{}, parts, _Evaluate],
+				MemberQ[attributes, HoldFirst], heldParts[rest, first, _Evaluate | _Sequence],
+				MemberQ[attributes, HoldRest] && !MatchQ[first, {HoldComplete[_Rule | _RuleDelayed]}],
+					heldParts[first, rest, _Evaluate],
+				True, parts
+			]]];
+evaluatedParts[_] := $Failed;
+
+(* Evaluate takes effect in arguments which are held, unless they are held completely. *)
+heldParts[evaluated_List, held_List, unsafe_] := If[MemberQ[held, HoldComplete[unsafe]], $Failed, evaluated];
+
+(* The heads in $inertNotebookHeads have no definitions, but check that none were given to them. *)
+SetAttributes[inertHeadQ, HoldAllComplete];
+inertHeadQ[head_Symbol] :=
+	Replace[$inertHeads[HoldComplete[head]], _Missing :> ($inertHeads[HoldComplete[head]] =
+		MemberQ[$inertNotebookHeads,
+			StringDelete[Context[Unevaluated[head]], StartOfString ~~ "System`"] <> SymbolName[Unevaluated[head]]] &&
+		DownValues[head] === {} && SubValues[head] === {} && FreeQ[Attributes[head], Stub])];
 
 
 (*
