@@ -23,7 +23,7 @@ public:
 	MLExpr(MLEnvironment mle, ConstructType type, const PathString& str) : MLExpr(mle, type, str.native()) { };
 	MLExpr(const MLExpr& expr);
 	MLExpr(MLExpr&& expr);
-	~MLExpr() { if (str_) MLReleaseUTF8String(loopbackLink_, (const unsigned char*) str_, len_); MLClose(loopbackLink_); };
+	~MLExpr() { release_(); };
 	MLExpr& operator=(const MLExpr& expr);
 	MLExpr& operator=(MLExpr&& expr);
 
@@ -71,6 +71,8 @@ private:
 	mutable MLINK loopbackLink_;
 	mutable const char* str_;
 	mutable int len_;
+
+	void release_();
 };
 
 
