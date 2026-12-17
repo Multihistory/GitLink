@@ -1001,8 +1001,9 @@ Options[GitReadBlob] = {CharacterEncoding->"UTF8", "PathNameHint"->None};
 
 (* returns a list of GitObjects *)
 GitReadBlob[blob_GitObject, format_:"String", o:OptionsPattern[]] :=
-Module[{encoding=Quiet@OptionValue[CharacterEncoding], impOpts = FilterRules[{o}, Except[First /@ Options[GitReadBlob]]]},
-With[{readblob = GL`GitReadBlob[#, blob, Quiet@OptionValue["PathNameHint"]]&},
+Catch[Module[{encoding=Quiet@OptionValue[CharacterEncoding], impOpts = FilterRules[{o}, Except[First /@ Options[GitReadBlob]]]},
+(* If the library can't read the blob, it says why and gives $Failed, which is not to be decoded or imported. *)
+With[{readblob = Replace[GL`GitReadBlob[#, blob, Quiet@OptionValue["PathNameHint"]], Except[_String] :> Throw[$Failed, GitReadBlob]]&},
 	Which[
 		format === "String" && encoding === "UTF8",
 			Module[{data=readblob["ByteString"]},
@@ -1022,7 +1023,7 @@ With[{readblob = GL`GitReadBlob[#, blob, Quiet@OptionValue["PathNameHint"]]&},
 		True,
 			Message[GitReadBlob::badformat, format]; $Failed
 	]
-]]
+]], GitReadBlob]
 
 
 Options[GitWriteBlob] = {CharacterEncoding->"UTF8", "PathNameHint"->None};

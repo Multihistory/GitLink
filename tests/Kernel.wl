@@ -445,6 +445,44 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*If the library can't read a blob, GitReadBlob gives $Failed, rather than decoding or importing $Failed.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["read-blob-tree"], result},
+		result = GitReadBlob[ToGitObject[repo, "master"]["Tree"]];
+		GitClose[repo];
+		result
+	],
+	$Failed,
+	{GitReadBlob::noblob},
+	TestID -> "wolfram-language-read-blob-failure"
+]
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["read-blob-tree-formats"], tree, result},
+		tree = ToGitObject[repo, "master"]["Tree"];
+		result = {GitReadBlob[tree, "Text"], GitReadBlob[tree, "HeldExpressions"]};
+		GitClose[repo];
+		result
+	],
+	{$Failed, $Failed},
+	{GitReadBlob::noblob, GitReadBlob::noblob},
+	TestID -> "wolfram-language-read-blob-failure-formats"
+]
+
+
+VerificationTest[
+	GitReadBlob[GitObject["ce013625030ba8dba906f756967f9e9ca394464a",
+		GitRepo[<|"GitDirectory" -> kernelTestPath["read-blob-nonexistent/.git/"]|>]]],
+	$Failed,
+	{GitReadBlob::badrepo},
+	TestID -> "wolfram-language-read-blob-bad-repo"
+]
+
+
 VerificationTest[
 	Module[{repo = kernelTestClone["history"], result},
 		result = {GitMergeBase[repo, "origin/br2", "origin/subtrees"] === ToGitObject[repo, "origin/subtrees~1"],
