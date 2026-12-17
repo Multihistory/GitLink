@@ -919,8 +919,8 @@ Options[GitStatus] = {"DetectRenames" -> False, "IncludeIgnored" -> False, "Recu
 GitStatus[repo_GitRepo, opts:OptionsPattern[]] := GL`GitStatus[repo["GitDirectory"], OptionValue["DetectRenames"], OptionValue["IncludeIgnored"], OptionValue["RecurseUntrackedDirectories"]];
 
 GitStatus[repo_GitRepo, All, opts:OptionsPattern[]] := GitStatus[repo, opts];
-GitStatus[repo_GitRepo, "Properties", opts:OptionsPattern[]] := Keys[GitStatus[repo, opts]];
-GitStatus[repo_GitRepo, prop: (_String | {___String}), opts:OptionsPattern[]] := Lookup[GitStatus[repo, opts], prop];
+GitStatus[repo_GitRepo, "Properties", opts:OptionsPattern[]] := Replace[GitStatus[repo, opts], status_Association :> Keys[status]];
+GitStatus[repo_GitRepo, prop: (_String | {___String}), opts:OptionsPattern[]] := Replace[GitStatus[repo, opts], status_Association :> Lookup[status, prop]];
 
 
 (* FIXME...this is old code that needs to be updated for current documentation *)
@@ -1550,7 +1550,8 @@ propertiesPanel[repo_GitRepo, properties_Association] :=
 				Alignment -> Left
 			]}, True],
 
-		Replace[GitStatus[repo], {
+		(* A bare repo has no status, which isn't worth a message here. *)
+		Replace[Quiet[GitStatus[repo]], {
 			status_Association :> OpenerView[{Style["Status:", Bold], truncatedStatusGrid[status]}, False],
 			_ -> {}
 		}]
@@ -1766,7 +1767,7 @@ repoStatusGrid[repo_] :=
 Grid[
 	Join[
 		{{Style["Status:", Bold], SpanFromLeft}},
-		List @@@ Normal[GitStatus[repo]]
+		Replace[Quiet[GitStatus[repo]], {status_Association :> List @@@ Normal[status], _ -> {}}]
 	],
 	Alignment -> Left
 ]

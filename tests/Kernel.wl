@@ -672,6 +672,27 @@ VerificationTest[
 ]
 
 
+(*GitStatus of a bare repo fails with barerepo, also for one property, and the properties panel shows no status.*)
+
+
+VerificationTest[
+	Module[{repo = GitInit[kernelTestPath["bare-status"], "Bare" -> True]},
+		{GitStatus[repo, "Untracked"], GitStatus[repo, "Properties"]}
+	],
+	{$Failed, $Failed},
+	{GitStatus::barerepo, GitStatus::barerepo},
+	TestID -> "wolfram-language-bare-status"
+]
+
+
+VerificationTest[
+	Head[GitProperties[GitOpen[kernelTestPath["bare-status"]], "Panel"]],
+	Panel,
+	{},
+	TestID -> "wolfram-language-bare-panel"
+]
+
+
 Scan[GitClose, Cases[GitRepos[], (path_String -> repo_GitRepo) /; StringStartsQ[path, $KernelTestDirectory] :> repo]];
 DeleteDirectory[$KernelTestDirectory, DeleteContents->True];
 
