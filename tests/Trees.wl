@@ -198,7 +198,7 @@ VerificationTest[
 	}
 	,
 	{
-		{"build/"},
+		{"build" <> $PathnameSeparator},
 		{},
 		{FileNameJoin[{"build", "x.o"}]},
 		{FileNameJoin[{"build", "x.o"}], FileNameJoin[{"build", "y.o"}]},
@@ -206,6 +206,39 @@ VerificationTest[
 	}
 	,
 	TestID->"trees-index-refs-add-ignored-dir"
+]
+
+
+(* ::Text:: *)
+(*With "Force", only the ignored files matching the path are added, also with wildcards.*)
+
+
+VerificationTest[
+	repo = nestedRepo["add-force-pathspec"];
+	writeFile[repo, ".gitignore", "build/\n*.log\n"];
+	writeFile[repo, "build", "x.o", "x"];
+	writeFile[repo, "build", "sub", "y.o", "y"];
+	writeFile[repo, "build", "z.log", "z"];
+	writeFile[repo, "a.log", "a"];
+	writeFile[repo, "dir", "b.log", "b"];
+	{
+		GitAdd[repo, "*.log"],
+		GitAdd[repo, FileNameJoin[{"dir", "b.log"}], "Force"->True],
+		Sort[GitAdd[repo, "*.o", "Force"->True]],
+		Sort[GitAdd[repo, "*.log", "Force"->True]],
+		Sort[GitStatus[repo]["IndexNew"]]
+	}
+	,
+	{
+		{},
+		{FileNameJoin[{"dir", "b.log"}]},
+		Sort[{FileNameJoin[{"build", "x.o"}], FileNameJoin[{"build", "sub", "y.o"}]}],
+		Sort[{"a.log", FileNameJoin[{"build", "z.log"}], FileNameJoin[{"dir", "b.log"}]}],
+		Sort[{"a.log", FileNameJoin[{"build", "x.o"}], FileNameJoin[{"build", "sub", "y.o"}],
+			FileNameJoin[{"build", "z.log"}], FileNameJoin[{"dir", "b.log"}]}]
+	}
+	,
+	TestID->"trees-index-refs-add-force-pathspec"
 ]
 
 
@@ -325,11 +358,124 @@ VerificationTest[
 		GitProperties[repo, "HeadBranch"]
 	}
 	,
-	{{"newdir/"}, $Failed, "PRECIOUS", "master"}
+	{{"newdir" <> $PathnameSeparator}, $Failed, "PRECIOUS", "master"}
 	,
 	{GitCheckoutReference::checkoutconflict}
 	,
 	TestID->"trees-index-refs-checkout-untracked-dir"
+]
+
+
+(* ::Text:: *)
+(*An untracked file at a path in a new directory which the branch doesn't add doesn't conflict, and is kept.*)
+
+
+VerificationTest[
+	repo = branchWithNewDirRepo["checkout-untracked-dir-other-file"];
+	writeFile[repo, "newdir", "notes.txt", "NOTES"];
+	{
+		GitStatus[repo]["New"],
+		GitSHA[GitCheckoutReference[repo, "b"]] === GitSHA[repo, "b"],
+		readFile[repo, "newdir", "notes.txt"],
+		readFile[repo, "newdir", "file.txt"],
+		GitStatus[repo]["New"]
+	}
+	,
+	{{"newdir" <> $PathnameSeparator}, True, "NOTES", "BRANCH", {FileNameJoin[{"newdir", "notes.txt"}]}}
+	,
+	TestID->"trees-index-refs-checkout-untracked-dir-other-file"
+]
+
+
+(* ::Text:: *)
+(*An untracked file in a new directory where the branch adds a directory conflicts.*)
+
+
+VerificationTest[
+	repo = branchWithNewDirRepo["checkout-untracked-dir-file-for-dir"];
+	writeFile[repo, "newdir", "deeper", "PRECIOUS"];
+	{
+		GitStatus[repo]["New"],
+		GitCheckoutReference[repo, "b"],
+		readFile[repo, "newdir", "deeper"],
+		GitProperties[repo, "HeadBranch"]
+	}
+	,
+	{{"newdir" <> $PathnameSeparator}, $Failed, "PRECIOUS", "master"}
+	,
+	{GitCheckoutReference::checkoutconflict}
+	,
+	TestID->"trees-index-refs-checkout-untracked-dir-file-for-dir"
+]
+
+
+(* ::Text:: *)
+(*An untracked or a staged file where the branch adds a directory conflicts (it was deleted).*)
+
+
+VerificationTest[
+	repo = branchWithNewDirRepo["checkout-untracked-file-for-dir"];
+	writeFile[repo, "newdir", "PRECIOUS"];
+	{
+		GitStatus[repo]["New"],
+		GitCheckoutReference[repo, "b"],
+		readFile[repo, "newdir"],
+		GitProperties[repo, "HeadBranch"]
+	}
+	,
+	{{"newdir"}, $Failed, "PRECIOUS", "master"}
+	,
+	{GitCheckoutReference::checkoutconflict}
+	,
+	TestID->"trees-index-refs-checkout-untracked-file-for-dir"
+]
+
+
+VerificationTest[
+	repo = branchWithNewDirRepo["checkout-staged-file-for-dir"];
+	writeFile[repo, "newdir", "PRECIOUS"];
+	{
+		GitAdd[repo, "newdir"],
+		GitCheckoutReference[repo, "b"],
+		readFile[repo, "newdir"],
+		GitProperties[repo, "HeadBranch"],
+		GitStatus[repo]["IndexNew"]
+	}
+	,
+	{{"newdir"}, $Failed, "PRECIOUS", "master", {"newdir"}}
+	,
+	{GitCheckoutReference::checkoutconflict}
+	,
+	TestID->"trees-index-refs-checkout-staged-file-for-dir"
+]
+
+
+(* ::Text:: *)
+(*An untracked file in a directory which the branch replaces with a file conflicts (it was deleted).*)
+
+
+VerificationTest[
+	repo = nestedRepo["checkout-untracked-in-dir-for-file"];
+	GitCreateBranch[repo, "b"];
+	GitCheckoutReference[repo, "b"];
+	DeleteDirectory[repoFile[repo, "dir", "sub"], DeleteContents->True];
+	writeFile[repo, "dir", "sub", "file on b"];
+	GitAdd[repo, FileNameJoin[{"dir", "sub"}]];
+	GitCommit[repo, "dir/sub is a file"];
+	GitCheckoutReference[repo, "master"];
+	writeFile[repo, "dir", "sub", "u.txt", "PRECIOUS"];
+	{
+		GitStatus[repo]["New"],
+		GitCheckoutReference[repo, "b"],
+		readFile[repo, "dir", "sub", "u.txt"],
+		GitProperties[repo, "HeadBranch"]
+	}
+	,
+	{{FileNameJoin[{"dir", "sub", "u.txt"}]}, $Failed, "PRECIOUS", "master"}
+	,
+	{GitCheckoutReference::checkoutconflict}
+	,
+	TestID->"trees-index-refs-checkout-untracked-in-dir-for-file"
 ]
 
 

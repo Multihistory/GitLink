@@ -24,17 +24,22 @@
 #include "Signature.h"
 
 #if WIN
+#include <windows.h>
 #include <shlwapi.h>
 #include <codecvt>
+#else
+#include <sys/stat.h>
 #endif
 
 RepoStatus::RepoStatus(GitLinkRepository& repo, bool doRenames, bool includeIgnored, bool recurseUntrackedDirs,
-		bool recurseIgnoredDirs)
+		bool recurseIgnoredDirs, const char* pathspec)
 	: isValid_(false)
 	, doRenames_(doRenames)
 	, includeIgnored_(includeIgnored)
 	, recurseUntrackedDirs_(recurseUntrackedDirs)
 	, recurseIgnoredDirs_(recurseIgnoredDirs)
+	, hasPathspec_(pathspec != NULL)
+	, pathspec_(pathspec != NULL ? pathspec : "")
 	, repo_(repo)
 {
 	updateStatus();
@@ -72,6 +77,12 @@ void RepoStatus::updateStatus()
 		options.flags |= GIT_STATUS_OPT_RECURSE_IGNORED_DIRS;
 	if (recurseUntrackedDirs_)
 		options.flags |= GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
+	char* pathspec = const_cast<char*>(pathspec_.c_str());
+	if (hasPathspec_)
+	{
+		options.pathspec.strings = &pathspec;
+		options.pathspec.count = 1;
+	}
 
 	// GIT_STATUS_OPT_UPDATE_INDEX makes libgit2 write refreshed stat data to the index, which fails if the
 	// index can't be written (another process holds index.lock, or the repo is read-only). The refresh is only
@@ -175,20 +186,78 @@ FileNameSet RepoStatus::allFileNames()
 
 bool RepoStatus::fileChanged(const std::string& filePath)
 {
-	if (indexStatus_.count(filePath))
-		return true;
-	if (workingTreeStatus_.count(filePath))
+	auto hasChanges = [this](const std::string& path)
+	{
+		return indexStatus_.count(path) != 0 || workingTreeStatus_.count(path) != 0;
+	};
+	// The paths in a directory are next to each other in the (sorted) maps.
+	auto hasChangesIn = [](const FileStatusMap& statusMap, const std::string& directory)
+	{
+		const auto it = statusMap.lower_bound(directory);
+		return it != statusMap.end() && it->first.compare(0, directory.size(), directory) == 0;
+	};
+
+	if (hasChanges(filePath))
 		return true;
 
-	// Unless the status recursed into them, untracked directories are listed as "dir/", without the files in them.
-	if (workingTreeStatus_.count(filePath + "/"))
+	// filePath is a directory in the index or the working tree, with changes in it (or it's an untracked directory,
+	// which is listed as "dir/" unless the status recursed into it).
+	const std::string directory = filePath + "/";
+	if (hasChangesIn(indexStatus_, directory) || hasChangesIn(workingTreeStatus_, directory))
 		return true;
+
 	for (size_t pos = filePath.find('/'); pos != std::string::npos; pos = filePath.find('/', pos + 1))
 	{
-		if (workingTreeStatus_.count(filePath.substr(0, pos + 1)))
+		// A changed file (e.g., an untracked or new one) where filePath needs a directory
+		const std::string parent = filePath.substr(0, pos);
+		if (hasChanges(parent))
 			return true;
+		// filePath is in an untracked directory which the status didn't recurse into, so it's untracked, too, if it
+		// exists. There are no other changes in the directory to look at.
+		if (workingTreeStatus_.count(parent + "/"))
+			return untrackedPathExists_(filePath, pos + 1);
 	}
 	return false;
+}
+
+// Whether something exists at path (if onlyNonDirectories, something which isn't a directory). Symbolic links
+// aren't followed.
+static bool pathExists(const std::string& path, bool onlyNonDirectories)
+{
+#if WIN
+	int length = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, NULL, 0);
+	if (length <= 0)
+		return false;
+	std::wstring widePath(length, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &widePath[0], length);
+	DWORD attributes = GetFileAttributesW(widePath.c_str());
+	if (attributes == INVALID_FILE_ATTRIBUTES)
+		return false;
+	return !onlyNonDirectories || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+		(attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+	struct stat info;
+	if (lstat(path.c_str(), &info) != 0)
+		return false;
+	return !onlyNonDirectories || !S_ISDIR(info.st_mode);
+#endif
+}
+
+// Whether something exists in the working tree at filePath, or a file at one of its parent directories below the
+// first untrackedDirLength characters (an untracked directory)
+bool RepoStatus::untrackedPathExists_(const std::string& filePath, size_t untrackedDirLength) const
+{
+	const char* workdir = git_repository_workdir(repo_.repo());
+	if (workdir == NULL)
+		return false;
+	const std::string root(workdir);
+
+	for (size_t pos = filePath.find('/', untrackedDirLength); pos != std::string::npos; pos = filePath.find('/', pos + 1))
+	{
+		if (pathExists(root + filePath.substr(0, pos), true))
+			return true;
+	}
+	return pathExists(root + filePath, false);
 }
 
 void RepoStatus::writeFiles_(MLHelper& helper, const char* keyName, git_status_t status) const

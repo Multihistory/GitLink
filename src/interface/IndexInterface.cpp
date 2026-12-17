@@ -47,8 +47,9 @@ EXTERN_C DLLEXPORT int GitAddRemovePath(WolframLibraryData libData, MLINK lnk)
 	else
 	{
 		// Recurse into untracked directories (and, with "Force", ignored ones), so that adding a new directory adds
-		// the files in it (libgit2 can't add a directory itself).
-		RepoStatus status(repo, false, force.asBool(), true, true);
+		// the files in it (libgit2 can't add a directory itself). Only the paths matching path are candidates, so
+		// limit the status to them, which keeps it from walking every ignored directory.
+		RepoStatus status(repo, false, force.asBool(), true, true, path.git().c_str());
 		const GitTree tree(repo, "HEAD");
 		git_index* index = NULL;
 
