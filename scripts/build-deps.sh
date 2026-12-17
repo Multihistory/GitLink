@@ -99,7 +99,10 @@ fetch() {
   mkdir -p "${downloads}"
   if [[ ! -f "${file}" ]] || [[ "$(sha256 "${file}")" != "${expected}" ]]; then
     echo "Downloading ${url}..."
-    curl -fsSL --retry 5 --retry-connrefused -o "${file}.part" "${url}"
+    # (The curl of manylinux2014 is too old for --retry-connrefused.)
+    local retry=(--retry 5)
+    if curl --help all 2>/dev/null | grep -q -- --retry-connrefused; then retry+=(--retry-connrefused); fi
+    curl -fsSL "${retry[@]}" -o "${file}.part" "${url}"
     mv "${file}.part" "${file}"
   fi
   local actual
