@@ -53,7 +53,8 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: build/deps/${{ matrix.system-id }}
-          key: deps-${{ matrix.system-id }}-${{ matrix.runner }}-${{ hashFiles('scripts/build-deps.sh') }}
+          # The Linux libraries depend on the image they're built in.
+          key: deps-${{ matrix.system-id }}-${{ matrix.runner }}-${{ matrix.system-id == 'Linux-x86-64' && env.MANYLINUX_IMAGE || 'native' }}-${{ hashFiles('scripts/build-deps.sh') }}
 
       - name: Build dependencies
         if: steps.deps-cache.outputs.cache-hit != 'true'
