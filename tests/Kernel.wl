@@ -524,7 +524,8 @@ VerificationTest[
 		GitClose[repo];
 		result
 	],
-	{{"newdir/"}, {"newdir/file.txt"}},
+	(* GitStatus gives paths with native separators *)
+	{{"newdir" <> $PathnameSeparator}, {FileNameJoin[{"newdir", "file.txt"}]}},
 	TestID -> "wolfram-language-status-all-options"
 ]
 
