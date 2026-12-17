@@ -1433,8 +1433,11 @@ already.
 
 The parser joins the lines of a line continuation (a backslash at the end of a line, and the spaces and tabs at the
 start of the next one), also in the middle of an escape such as \:f7c1, so the text is checked with its line
-continuations removed too. Removing them can make new ones (from a backslash before one), so they are removed until
-none are left, and the text is checked after each round. That can only refuse more text, never less.
+continuations removed too. Removing them can make new ones (from a backslash before one), so they are removed again,
+and the text is checked after each round. That can only refuse more text, never less. Text which still has a line
+continuation after $lineContinuationRounds rounds is refused too: each round reads all of the text, and nested line
+continuations (n backslashes, then n newlines) would take n rounds, so that a blob of a few hundred kilobytes took
+minutes and gigabytes. Files have line continuations which take one round to remove, and very rarely two.
 *)
 $linearSyntaxStart = FromCharacterCode[16^^F7C1];
 $linearSyntaxPlaceholder = FromCharacterCode[16^^FDD0];
@@ -1442,11 +1445,14 @@ $linearSyntaxUnsafeText = RegularExpression[
 	"(?i)" <> $linearSyntaxStart <> "|" <> $linearSyntaxPlaceholder <>
 	"|\\\\(:f7c1|\\|00f7c1|:fdd0|\\|00fdd0|:005c|\\.5c|\\|00005c|134|\\[RawBackslash\\])"];
 $lineContinuation = "\\" ~~ ("\r\n" | "\n" | "\r") ~~ (" " | "\t") ...;
+$lineContinuationRounds = 8;
 
 heldWithoutLinearSyntax[text_String] :=
-	Module[{held},
-		If[AnyTrue[FixedPointList[StringReplace[#, $lineContinuation -> ""]&, text],
-				StringContainsQ[#, $linearSyntaxUnsafeText]&],
+	Module[{joined, held},
+		(* the text, and the text after each round of removing line continuations, until none are left *)
+		joined = NestWhileList[StringReplace[#, $lineContinuation -> ""]&, text, UnsameQ, 2, $lineContinuationRounds];
+		If[AnyTrue[joined, StringContainsQ[#, $linearSyntaxUnsafeText]&] ||
+				StringContainsQ[Last[joined], $lineContinuation],
 			Return[Missing["NotInert"]]];
 		held = ToExpression[StringReplace[text, "\\!" -> "\\:fdd0"], InputForm, HoldComplete];
 		If[StringContainsQ[text, "\\!"],

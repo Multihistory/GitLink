@@ -861,6 +861,28 @@ VerificationTest[
 ]
 
 
+(* Removing a line continuation can make a new one, which takes another round to remove. Text with deeply nested line
+   continuations (here n backslashes, then n newlines, in a comment) is refused quickly: removing them took n rounds,
+   each of which read all of the text, so that this took minutes and gigabytes. Text with a few is read as before. *)
+VerificationTest[
+	Module[{repo = kernelTestClone["held-expressions-nested-line-continuations"], nested, result},
+		nested = "Notebook[{Cell[\"x\", \"Text\"]}] (* " <> StringRepeat["\\", #] <> StringRepeat["\n", #] <> " *)"&;
+		result = TimeConstrained[{
+			GitReadBlob[GitWriteBlob[repo, nested[2]], "HeldExpressions"],
+			GitLink`Private`StandardNotebookBlock[
+				GitLink`Private`inertNotebook[nested[2]] === Notebook[{Cell["x", "Text"]}]],
+			GitReadBlob[GitWriteBlob[repo, nested[50000]], "HeldExpressions"],
+			GitLink`Private`StandardNotebookBlock[GitLink`Private`inertNotebook[nested[50000]]]},
+			10];
+		GitClose[repo];
+		result
+	],
+	{{HoldComplete[Notebook[{Cell["x", "Text"]}]]}, True, $Failed, Missing["NotInert"]},
+	{GitReadBlob::linearsyntax},
+	TestID -> "wolfram-language-held-expressions-nested-line-continuations"
+]
+
+
 VerificationTest[
 	Module[{repo = kernelTestClone["history"], result},
 		result = {GitMergeBase[repo, "origin/br2", "origin/subtrees"] === ToGitObject[repo, "origin/subtrees~1"],
