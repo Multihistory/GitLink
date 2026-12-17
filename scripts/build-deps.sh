@@ -166,14 +166,24 @@ fetch "https://github.com/libgit2/libgit2/archive/refs/tags/v${LIBGIT2_VERSION}.
   "libgit2-${LIBGIT2_VERSION}.tar.gz" "${LIBGIT2_SHA256}"
 # Skip the tests, which have symbolic links that Git Bash can't create on Windows.
 unpack "libgit2-${LIBGIT2_VERSION}.tar.gz" libgit2 --exclude '*/tests'
+# Fix a libgit2 bug: fetching over the local transport fails with "object is not a committish" when the fetching
+# repository has a tag that points to a tree or blob, because the check compares the error code to an error class.
+sed -i.orig 's/if (error == GIT_ENOTFOUND || error == GIT_ERROR_INVALID) {/if (error == GIT_ENOTFOUND || error == GIT_EPEEL || error == GIT_EINVALIDSPEC) {/' \
+  "${sources}/libgit2/src/libgit2/transports/local.c"
+if ! grep -q 'error == GIT_EPEEL || error == GIT_EINVALIDSPEC' "${sources}/libgit2/src/libgit2/transports/local.c"; then
+  echo "Could not patch libgit2's transports/local.c." >&2
+  exit 1
+fi
+rm -f "${sources}/libgit2/src/libgit2/transports/local.c.orig"
 if [[ "${systemID}" == Windows-x86-64 ]]; then
   # With MSVC, libgit2 declares its API __declspec(dllexport) even in a static build, which would make gitLink.dll
   # export all of libgit2. (The other platforms hide them with the linker.)
-  sed -i 's/__declspec(dllexport) type __cdecl/type __cdecl/' "${sources}/libgit2/include/git2/common.h"
+  sed -i.orig 's/__declspec(dllexport) type __cdecl/type __cdecl/' "${sources}/libgit2/include/git2/common.h"
   if grep -q 'dllexport' "${sources}/libgit2/include/git2/common.h"; then
     echo "Could not remove __declspec(dllexport) from libgit2's common.h." >&2
     exit 1
   fi
+  rm -f "${sources}/libgit2/include/git2/common.h.orig"
 fi
 libgit2Args=(
   -DBUILD_TESTS=OFF
