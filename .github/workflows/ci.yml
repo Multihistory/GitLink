@@ -17,7 +17,7 @@ concurrency:
 env:
   # The Wolfram Engine to take the LibraryLink and MathLink headers from (the libraries also load in older versions).
   WOLFRAM_SDK_VERSION: "15.0"
-  MANYLINUX_IMAGE: quay.io/pypa/manylinux_2_28_x86_64
+  MANYLINUX_IMAGE: quay.io/pypa/manylinux2014_x86_64
 
 jobs:
   build:
@@ -59,10 +59,11 @@ jobs:
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
           if [[ "${{ matrix.system-id }}" == Linux-x86-64 ]]; then
-            # Build in a manylinux container, so that the library works with glibc 2.28 (as Wolfram 15 requires).
+            # Build in a manylinux container, so that the library works with glibc 2.17 and later, which covers the
+            # systems Wolfram 12.1-15 run on (e.g. the Ubuntu 18.04 of the wolframengine:12.3.0 image).
             # The container runs as root, so give the files it creates back to the runner's user.
             docker run --rm -v "${PWD}:/work" -w /work "${MANYLINUX_IMAGE}" bash -c \
-              "dnf install -y -q perl-IPC-Cmd perl-Time-Piece >/dev/null && scripts/build-deps.sh Linux-x86-64;
+              "yum install -y -q perl-IPC-Cmd perl-Time-Piece >/dev/null && scripts/build-deps.sh Linux-x86-64;
               status=\$?; chown -R $(id -u):$(id -g) build; exit \$status"
           else
             scripts/build-deps.sh "${{ matrix.system-id }}"
@@ -176,9 +177,6 @@ jobs:
       fail-fast: false
       matrix:
         wolfram: ["15.0", "12.3.0"]
-    container:
-      image: wolframresearch/wolframengine:${{ matrix.wolfram }}
-      options: --user root
     env:
       WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
     steps:
@@ -200,16 +198,17 @@ jobs:
           name: paclet
           path: build/paclet
 
-      - name: Activate Wolfram Engine
-        if: steps.keys.outputs.available == 'true'
-        run: scripts/activate-wolfram-engine.sh
-
       - name: Test
         if: steps.keys.outputs.available == 'true'
-        # Install it as GitLink.paclet, the name of the copy for releases/latest/download/GitLink.paclet.
+        # The Wolfram Engine image runs with docker run rather than as the job's container, because the actions can't
+        # run in the older images (their glibc is too old for the actions' Node.js). The activation keys are passed by
+        # name, so they don't appear on the command line. The paclet is installed as GitLink.paclet, the name of the
+        # copy for releases/latest/download/GitLink.paclet.
         run: |
           cp build/paclet/GitLink-*.paclet build/GitLink.paclet
-          wolframscript -file scripts/test.wls build/GitLink.paclet
+          docker run --rm --user root -e WOLFRAM_ACTIVATION_KEYS -v "${PWD}:/work" -w /work --entrypoint /bin/bash \
+            "wolframresearch/wolframengine:${{ matrix.wolfram }}" \
+            -c "scripts/activate-wolfram-engine.sh && wolframscript -file scripts/test.wls build/GitLink.paclet"
 
   release:
     name: Release

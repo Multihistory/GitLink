@@ -35,8 +35,9 @@ Then build the library:
 library in `GitLink/LibraryResources/<SystemID>`. `scripts/check-library.sh <SystemID>` checks its exports and
 dependencies.
 
-The Linux library in releases is built in the `quay.io/pypa/manylinux_2_28_x86_64` container, so that it works with
-glibc 2.28 and later. A library built on a newer distribution only works on systems at least as new.
+The Linux library in releases is built in the `quay.io/pypa/manylinux2014_x86_64` container, so that it works with
+glibc 2.17 and later (every system Wolfram 12.1-15 runs on). A library built on a newer distribution only works on
+systems at least as new.
 
 #### Running and testing
 

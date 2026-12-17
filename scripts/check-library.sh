@@ -10,8 +10,9 @@ systemID="$1"
 repoRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 directory="${repoRoot}/GitLink/LibraryResources/${systemID}"
 
-# The newest glibc and libstdc++ symbol versions the Linux library may need (those of RHEL 8, as for Wolfram 15).
-maxGlibc=2.28
+# The newest glibc symbol version the Linux library may need (that of manylinux2014, i.e. CentOS 7), so that it loads on
+# every system Wolfram 12.1-15 runs on.
+maxGlibc=2.17
 # The macOS versions the libraries must support (keep in sync with scripts/build-deps.sh).
 macOSMinimum_MacOSX_ARM64=11.0
 macOSMinimum_MacOSX_x86_64=10.15
