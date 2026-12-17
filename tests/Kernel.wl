@@ -321,6 +321,29 @@ VerificationTest[
 
 
 (* ::Text:: *)
+(*A $GitCredentialsFile set before GitLink is loaded is Global`$GitCredentialsFile. Loading GitLink takes over its value, without a General::shdw message (which made Quiet[Check[Needs["GitLink`"], $Failed]] fail). Loading GitLink.wl again, with GitLink`$GitCredentialsFile removed, does what a first load does. The symbols are named by strings, as the ones in this test would be removed.*)
+
+
+VerificationTest[
+	Module[{file = FileNameJoin[{DirectoryName[$GitLibraryInformation["Location"], 3], "Kernel", "GitLink.wl"}],
+			repos = GitRepos[], result},
+		Remove["GitLink`$GitCredentialsFile"];
+		ToExpression["Global`$GitCredentialsFile = \"~/wolfram-language-global-key\""];
+		result = Check[Get[file]; {NameQ["Global`$GitCredentialsFile"], Symbol["GitLink`$GitCredentialsFile"],
+			Context["$GitCredentialsFile"]}, $Failed];
+		(* Loading GitLink.wl forgets the open repos, and a later InitializeGitLibrary[] would take over the key again. *)
+		GitLink`Private`$GitRepos = repos;
+		ToExpression["GitLink`$GitCredentialsFile = Automatic"];
+		GitLink`Private`$globalCredentialsFile =.;
+		result
+	],
+	{False, "~/wolfram-language-global-key", "GitLink`"},
+	{},
+	TestID -> "wolfram-language-credentials-file-set-before-loading"
+]
+
+
+(* ::Text:: *)
 (*A failed GitRange (here, of a commit which hasn't been fetched yet) is not remembered.*)
 
 

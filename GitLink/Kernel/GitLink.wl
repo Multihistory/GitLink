@@ -10,6 +10,13 @@
 
 BeginPackage["GitLink`"];
 
+(* Before $GitCredentialsFile was exported, setting it before loading GitLink created Global`$GitCredentialsFile. Take
+   over its value, and remove it before GitLink`$GitCredentialsFile is created, which would otherwise give a shdw
+   message. *)
+If[NameQ["Global`$GitCredentialsFile"],
+	GitLink`Private`$globalCredentialsFile = Symbol["Global`$GitCredentialsFile"];
+	Quiet[Remove["Global`$GitCredentialsFile"]]];
+
 
 $GitLibraryPath;
 $GitLibraryInformation;
@@ -135,7 +142,8 @@ Block[{path, libraryDirectories, $LibraryPath = $LibraryPath, libname, libfile},
 			Return[$Failed]];
 
 		$GitLibrary = path;
-		If[!StringQ[$GitCredentialsFile], $GitCredentialsFile = Automatic];
+		If[!StringQ[$GitCredentialsFile],
+			$GitCredentialsFile = If[StringQ[$globalCredentialsFile], $globalCredentialsFile, Automatic]];
 
 		GL`GitLibraryInformation = glFunctionLoad[False, "GitLibraryInformation", LinkObject, LinkObject];
 
