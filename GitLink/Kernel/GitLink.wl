@@ -1452,7 +1452,8 @@ $lineContinuationRounds = 8;
 
 heldWithoutLinearSyntax[text_String] :=
 	Module[{joined, held},
-		(* the text, and the text after each round of removing line continuations, until none are left *)
+		(* the text, and the text after each round of removing line continuations, until none are left, or for at most
+		   $lineContinuationRounds rounds *)
 		joined = NestWhileList[StringReplace[#, $lineContinuation -> ""]&, text, UnsameQ, 2, $lineContinuationRounds];
 		If[AnyTrue[joined, StringContainsQ[#, $linearSyntaxUnsafeText]&] ||
 				StringContainsQ[Last[joined], $lineContinuation],
