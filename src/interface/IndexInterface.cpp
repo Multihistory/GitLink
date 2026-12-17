@@ -27,9 +27,12 @@ EXTERN_C DLLEXPORT int GitAddRemovePath(WolframLibraryData libData, MLINK lnk)
 	MLString command(lnk);
 	MLExpr force(lnk);
 
-	PathString path(pathArg);
-	const bool isAdd = (strcmp(command, "GitAdd") == 0);
-	const bool isReset = (strcmp(command, "GitReset") == 0);
+	// MLString gives NULL for an argument which isn't a string (e.g., $Failed from ExpandFileName), which neither
+	// PathString nor strcmp can take.
+	const bool stringArgs = (pathArg.str() != NULL && command.str() != NULL);
+	PathString path(stringArgs ? pathArg.str() : "");
+	const bool isAdd = stringArgs && (strcmp(command, "GitAdd") == 0);
+	const bool isReset = stringArgs && (strcmp(command, "GitReset") == 0);
 
 	// the paths which were added or reset
 	std::deque<std::string> changedFilenames;

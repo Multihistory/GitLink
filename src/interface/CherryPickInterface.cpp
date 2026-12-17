@@ -61,6 +61,8 @@ EXTERN_C DLLEXPORT int GitCherryPickCommit(WolframLibraryData libData, MLINK lnk
 		parentCommit.mlHandleError(libData, "GitCherryPick");
 	else if (pickedCommit.parentCount() != 1)
 		MLHandleError(libData, "GitCherryPick", Message::InvalidSource);
+	else if (branch.str() == NULL) // not a string
+		MLHandleError(libData, "GitCherryPick", Message::InvalidArguments);
 	else
 	{
 		git_merge_options opts;
