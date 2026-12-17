@@ -1,13 +1,9 @@
 # GitLink for Wolfram Language
 
-![GitLinkLogo](logo.png)
-
-[![View notebooks](https://wolfr.am/lA6mO5hv)](https://wolfr.am/Dz9P40ip)
-
-GitLink is a package for integrating [git](https://git-scm.com/) functionality into the [Wolfram Language](https://www.wolfram.com/language/). GitLink supports version 12.1 and later of the Wolfram Language, including [Mathematica](https://www.wolfram.com/mathematica/), [Wolfram](https://www.wolfram.com/wolfram/) and the [Wolfram Engine](https://www.wolfram.com/engine/), on macOS (11 or later on Apple silicon, 10.13 or later on Intel), Linux (x86-64, with glibc 2.17 or later, as on any Linux that Wolfram supports) and Windows (x86-64).
+GitLink is a package for integrating [git](https://git-scm.com/) functionality into the [Wolfram Language](https://www.wolfram.com/language/). GitLink supports version 12.1 and later of the Wolfram Language, including [Mathematica](https://www.wolfram.com/mathematica/), Wolfram and the [Wolfram Engine](https://www.wolfram.com/engine/), on macOS (11 or later on Apple silicon, 10.13 or later on Intel), Linux (x86-64, with glibc 2.17 or later, as on any Linux that Wolfram supports) and Windows (x86-64).
 
 > [!NOTE]
-> This is a maintained fork of [WolframResearch/GitLink](https://github.com/WolframResearch/GitLink), which has had no release since 2018. It builds against current versions of libgit2, libssh2 and OpenSSL, linked statically, so it doesn't depend on the libraries of the Wolfram installation. It's built, tested and released by [CI](.github/workflows/ci.yml) for all the platforms above. It stays compatible with the original GitLink.
+> This is a fork of [WolframResearch/GitLink](https://github.com/WolframResearch/GitLink), which has had no GitHub release since 2018. It's maintained by [Multihistory](https://github.com/Multihistory), which isn't affiliated with Wolfram Research: Wolfram Research doesn't maintain or endorse this fork or its releases. It builds against current versions of libgit2, libssh2 and OpenSSL, linked statically, so it doesn't depend on the libraries of the Wolfram installation. [CI](.github/workflows/ci.yml) builds and releases it for all the platforms above, and tests it on Linux. It stays compatible with the original GitLink.
 
 ### Installing the GitLink release
 
@@ -27,7 +23,7 @@ And all versions can be uninstalled using the command:
 
 ### Using GitLink
 
-To access the documentation, open the notebook interface help viewer, and search for GitLink. The first hit will be a summary page enumerating the most commonly used functions in GitLink. It also includes links to other summary pages enumerating a full list of functions for branches and references, and for low-level git operations.
+The paclet includes reference pages for most GitLink functions and summary pages listing them, but they aren't built yet, so a Documentation Center search doesn't find them (see the known issues in [CHANGELOG.md](CHANGELOG.md)). To open the page of a function, evaluate `?GitOpen` (or `?` with another GitLink function) after loading GitLink, and click the documentation link it shows.
 
 To start, load the GitLink package, and try opening a repository and enumerating the tip of its master branch.
 
@@ -40,15 +36,17 @@ Congratulations! You're well on your way to reading and manipulating git repos w
 
 ### Where did this come from?
 
-GitLink is a paclet maintained by [John Fultz](https://github.com/jfultz) of Wolfram Research, with significant help from Lou D'Andria, Alex Newman, and other Wolfram Research staff.  John Fultz began building GitLink for his own use, and later worked with Lou and Alex to create and deploy tools that are used widely within Wolfram Research.
+GitLink was created at Wolfram Research by [John Fultz](https://github.com/jfultz), with significant help from Lou D'Andria, Alex Newman, and other Wolfram Research staff. John Fultz began building GitLink for his own use, and later worked with Lou and Alex to create and deploy tools that are used widely within Wolfram Research. Their repository, [WolframResearch/GitLink](https://github.com/WolframResearch/GitLink), is the original GitLink.
 
-GitLink is implemented on top of the excellent [libgit2 project](https://libgit2.github.com/). However, rather than expose a simple set of libgit2 bindings, we've chosen to expose a high level interface to git which plays to the strengths of the Wolfram Language.
+This fork is maintained by [Multihistory](https://github.com/Multihistory), independently of Wolfram Research. Please report problems with it here (see [CONTRIBUTING.md](CONTRIBUTING.md)), not to Wolfram Research.
+
+GitLink is implemented on top of the excellent [libgit2 project](https://libgit2.org/). However, rather than expose a simple set of libgit2 bindings, its authors chose to expose a high level interface to git which plays to the strengths of the Wolfram Language.
 
 ### ...and where's it going?
 
-GitLink is ultimately slated to become a part of the official Wolfram Language release. Before that happens, more functionality will need to be implemented, and the product will be subjected to our rigorous design review process, which may introduce incompatibilities with the existing version. However, it is our intent to keep the source open even after we ship the final product, and to continue to be welcome to community contributions that can improve future versions of GitLink.
+This fork keeps GitLink working with current versions of the Wolfram Language and of the libraries it's built on, fixes its bugs, and stays compatible with the original GitLink. It doesn't speak for Wolfram Research or for any plans Wolfram Research has for GitLink.
 
-Major areas of GitLink which are not yet implemented include support for diff, blame, rebase, submodule, and config functionality. Additionally, we need to improve support for various git protocols for pushing and fetching.
+Major areas of git which GitLink doesn't implement yet include diff, blame, rebase, submodule, and config functionality.
 
 ### More...
 
@@ -56,5 +54,7 @@ See the following files for more information:
 
 * [CHANGELOG.md](CHANGELOG.md) - Changes in each release, and what to do about them when upgrading
 * [COPYING.md](COPYING.md) - GitLink license
+* [ThirdPartyLicenses](ThirdPartyLicenses) - Licenses of libgit2, libssh2 and OpenSSL, which are built into the GitLink library
 * [CONTRIBUTING.md](CONTRIBUTING.md) - Guidelines for contributing to GitLink
+* [SECURITY.md](SECURITY.md) - How to report a security bug
 * [HowToBuild.md](HowToBuild.md) - Instructions for building, testing and releasing GitLink

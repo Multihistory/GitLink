@@ -3,9 +3,10 @@
 #
 # Usage: scripts/pack-paclet.sh <version> [output directory] [--require-all-platforms]
 #
-# The paclet gets the Kernel, Documentation and LibraryResources directories of GitLink/, and GitLink/PacletInfo.m
-# with the given version. With --require-all-platforms, it fails unless LibraryResources has the libraries of all
-# the supported platforms. Like CreatePacletArchive, it puts everything in a GitLink-<version> directory in the archive.
+# The paclet gets the Kernel, Documentation and LibraryResources directories of GitLink/, GitLink/PacletInfo.m
+# with the given version, and the licenses: COPYING.md and ThirdPartyLicenses. With --require-all-platforms, it fails
+# unless LibraryResources has the libraries of all the supported platforms. Like CreatePacletArchive, it puts everything
+# in a GitLink-<version> directory in the archive.
 
 set -euo pipefail
 
@@ -45,6 +46,8 @@ paclet="${staging}/GitLink-${version}"
 mkdir -p "${paclet}"
 cp -R "${repoRoot}/GitLink/Kernel" "${repoRoot}/GitLink/Documentation" "${repoRoot}/GitLink/LibraryResources" \
   "${paclet}/"
+# The licenses of GitLink and of the libraries linked into its library, which must go with the library.
+cp -R "${repoRoot}/COPYING.md" "${repoRoot}/ThirdPartyLicenses" "${paclet}/"
 # Only replace the Version field, not MathematicaVersion.
 sed -E "s/([[:space:],[])Version -> \"[^\"]*\"/\1Version -> \"${version}\"/" "${repoRoot}/GitLink/PacletInfo.m" \
   >"${paclet}/PacletInfo.m"
