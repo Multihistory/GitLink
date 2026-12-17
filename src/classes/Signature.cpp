@@ -42,7 +42,7 @@ static git_time_t daysFromCivil(git_time_t year, git_time_t month, git_time_t da
 /// Converts the date list of a DateObject to a git time. The date list is the wall-clock time in the
 /// DateObject's own time zone, which is either numeric (the normalized form
 /// DateObject[{y, m, d, h, min, s}, "Instant", "Gregorian", tz], or TimeZone -> tz), or else (for
-/// a named time zone, which can't be resolved here) taken to be the local time zone. Fails for times
+/// a named time zone, which can't be resolved here) taken to be the local time zone. Fails for times and offsets
 /// which a commit can't store.
 static bool gitTimeFromDateObject(const MLExpr& dateExpr, git_time_t& time, int& offset)
 {
@@ -98,6 +98,11 @@ static bool gitTimeFromDateObject(const MLExpr& dateExpr, git_time_t& time, int&
 			break;
 		}
 	}
+
+	// A commit stores the offset as +HHMM. Larger offsets make commits that git fsck rejects (badTimezone), and
+	// libgit2 reads offsets of 15 hours or more back as +0000, so reject them, as well as infinite ones.
+	if (haveTimeZone && !(isfinite(timeZone) && fabs(timeZone * 60.) < 14 * 60 + 59.5))
+		return false;
 
 	// the fields, read as UTC
 	git_time_t fieldsAsUTC = daysFromCivil(year, month, day) * 86400 + (git_time_t) hour * 3600 + minute * 60 + second;

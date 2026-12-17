@@ -546,6 +546,30 @@ VerificationTest[
 ]
 
 
+(* A commit stores the time zone offset as +HHMM, and libgit2 only reads offsets of less than 15 hours back. Others are
+   rejected: they made commits that git fsck rejects (e.g., +10000), or that were read back as +0000. *)
+VerificationTest[
+	withRepo[
+		Module[{t, commitIn},
+			t = tree[<|"a" -> "a0"|>];
+			commitIn[zone_] := GitCommit[$Repo, "m", t, None, "AuthorSignature" ->
+				<|"Name" -> "A", "Email" -> "a@example.com", "TimeStamp" -> DateObject[{2020, 1, 1, 0, 0, 0}, TimeZone -> zone]|>];
+			{
+				commitIn[14.75]["Author"]["TimeStamp"]["TimeZone"] == 14.75,
+				commitIn[-12]["Author"]["TimeStamp"]["TimeZone"] == -12,
+				commitIn[15],
+				commitIn[-100]
+			}
+		], "Bare" -> True]
+	,
+	{True, True, $Failed, $Failed}
+	,
+	{GitCommit::badsignature, GitCommit::badsignature}
+	,
+	TestID -> "commits-merges-SignatureTimeZoneRange"
+]
+
+
 (* Without a TimeStamp, the signature has the current time. *)
 VerificationTest[
 	withRepo[
