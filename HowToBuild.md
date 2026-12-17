@@ -63,7 +63,15 @@ To run the tests:
     wolframscript -file scripts/test.wls
 
 or `wolframscript -file scripts/test.wls AddReset Commit` for some of them. To test a packed paclet instead, pass
-the `.paclet` file (this installs it).
+the `.paclet` file. This installs it into the paclet repository of `$UserBaseDirectory`, where it replaces any release
+of the same version and stays after the tests. CI runs it in a throwaway container. To keep it out of your own
+repository, give the kernel scratch directories in the `WOLFRAM_USERBASE` and `WOLFRAM_BASE` environment variables, and
+the password file of your license, which it then can't find (the kernel's `-userbase` option doesn't change where
+paclets are installed). On macOS, for example:
+
+    WOLFRAM_USERBASE=$(mktemp -d) WOLFRAM_BASE=$(mktemp -d) \
+      /Applications/Wolfram.app/Contents/MacOS/WolframKernel -pwfile ~/Library/Wolfram/Licensing/mathpass \
+      -script scripts/test.wls GitLink-x.paclet
 
 #### Packing
 
