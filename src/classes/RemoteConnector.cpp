@@ -8,10 +8,133 @@
 
 #include <string>
 #include <cstdio>
+#include <cstring>
+#include <sys/types.h>
+#include <sys/stat.h>
 #include "mathlink.h"
 #include "RemoteConnector.h"
 #include "WolframLibrary.h"
 #include "MLHelper.h"
+#include "PathString.h"
+#include "git2/sys/errors.h"
+
+#if WIN
+#include <windows.h>
+#endif
+
+#if WIN
+static std::wstring WideFromUTF8(const std::string& str)
+{
+	int len = MultiByteToWideChar(CP_UTF8, 0, str.c_str(), -1, NULL, 0);
+	if (len <= 0)
+		return std::wstring();
+	std::wstring wide(len, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, str.c_str(), -1, &wide[0], len);
+	wide.resize(len - 1);
+	return wide;
+}
+
+/// Converts to the ANSI code page, unless that would lose characters.
+static bool AnsiFromWide(const std::wstring& wide, std::string& ansi)
+{
+	if (wide.empty())
+		return false;
+	BOOL usedDefaultChar = FALSE;
+	int len = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.c_str(), -1, NULL, 0, NULL, &usedDefaultChar);
+	if (len <= 0 || usedDefaultChar)
+		return false;
+	ansi.assign(len, '\0');
+	WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.c_str(), -1, &ansi[0], len, NULL, NULL);
+	ansi.resize(len - 1);
+	return true;
+}
+
+/// libssh2 opens key files with fopen, which takes file names in the ANSI code page, not in UTF-8.
+/// Returns the name to give it, or an empty string if there is none.
+static std::string KeyFileNameForLibssh2(const std::string& utf8Path)
+{
+	bool ascii = true;
+	for (unsigned char c : utf8Path)
+		ascii = ascii && c < 0x80;
+	if (ascii || GetACP() == CP_UTF8)
+		return utf8Path;
+
+	std::wstring wide = WideFromUTF8(utf8Path);
+	std::string ansi;
+	if (AnsiFromWide(wide, ansi))
+		return ansi;
+
+	// The 8.3 short name, if the volume has them, is ASCII.
+	DWORD len = GetShortPathNameW(wide.c_str(), NULL, 0);
+	if (len > 0)
+	{
+		std::wstring shortPath(len, L'\0');
+		DWORD written = GetShortPathNameW(wide.c_str(), &shortPath[0], len);
+		if (written > 0 && written < len)
+		{
+			shortPath.resize(written);
+			if (AnsiFromWide(shortPath, ansi))
+				return ansi;
+		}
+	}
+	return std::string();
+}
+#endif // WIN
+
+static bool FileExists(const std::string& utf8Path)
+{
+	if (utf8Path.empty())
+		return false;
+#if WIN
+	DWORD attributes = GetFileAttributesW(WideFromUTF8(utf8Path).c_str());
+	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+#else
+	struct stat info;
+	return stat(utf8Path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
+#endif
+}
+
+/// The known_hosts file libgit2 checks SSH host keys against.
+static std::string KnownHostsFile()
+{
+	std::string path = "~/.ssh/known_hosts";
+	git_buf home = GIT_BUF_INIT;
+	if (git_libgit2_opts(GIT_OPT_GET_HOMEDIR, &home) == 0 && home.ptr != NULL && home.size > 0)
+	{
+		std::string dir(home.ptr, home.size);
+#if WIN
+		// a list of the candidates (%HOME%, %HOMEDRIVE%%HOMEPATH%, %USERPROFILE%) that exist, of which libgit2 uses the first
+		dir = dir.substr(0, dir.find(';'));
+#endif
+		if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
+			dir += "/";
+		path = PathString(dir + ".ssh/known_hosts").native();
+	}
+	git_buf_dispose(&home);
+	return path;
+}
+
+/// Formats a SHA-256 host key fingerprint the way OpenSSH shows it.
+static std::string SHA256Fingerprint(const unsigned char* hash)
+{
+	static const char* digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string result = "SHA256:";
+	for (int i = 0; i < 32; i += 3)
+	{
+		unsigned int n = hash[i] << 16;
+		if (i + 1 < 32)
+			n |= hash[i + 1] << 8;
+		if (i + 2 < 32)
+			n |= hash[i + 2];
+		result += digits[(n >> 18) & 63];
+		result += digits[(n >> 12) & 63];
+		if (i + 1 < 32)
+			result += digits[(n >> 6) & 63];
+		if (i + 2 < 32)
+			result += digits[n & 63];
+	}
+	return result;
+}
 
 RemoteConnector::RemoteConnector(WolframLibraryData libData, git_repository* repo, const char* remoteName, const char* privateKeyFile)
 	: remoteName_(remoteName == NULL ? "" : remoteName)
@@ -20,9 +143,16 @@ RemoteConnector::RemoteConnector(WolframLibraryData libData, git_repository* rep
 {
 	git_remote_init_callbacks(&callbacks_, GIT_REMOTE_CALLBACKS_VERSION);
 	callbacks_.credentials = &AcquireCredsCallback;
+	callbacks_.certificate_check = &CertificateCheckCallback;
+	callbacks_.push_update_reference = &PushUpdateReferenceCallback;
 	callbacks_.payload = this;
 	callbacks_.transfer_progress = &TransferProgressCallback;
 	callbacks_.sideband_progress = &SidebandProgressCallback;
+
+	// Like git, use the proxy given by the http.proxy or remote.<name>.proxy settings, or by the
+	// http_proxy, https_proxy and no_proxy environment variables, if any.
+	git_proxy_options_init(&proxyOptions_, GIT_PROXY_OPTIONS_VERSION);
+	proxyOptions_.type = GIT_PROXY_AUTO;
 
 	if (!remoteName || git_remote_lookup(&remote_, repo, remoteName))
 		remote_ = NULL;
@@ -40,70 +170,186 @@ RemoteConnector::~RemoteConnector()
 bool RemoteConnector::clone(git_repository** repo, const char* uri, const char* localPath, git_clone_options* options, const MLExpr& progressFunction)
 {
 	options->fetch_opts.callbacks = callbacks_;
+	options->fetch_opts.proxy_opts = proxyOptions_;
 	progressFunction_ = progressFunction;
 
+	skipSshAgent_ = false;
+	resetAttempt_();
+	git_error_clear();
 	int err = git_clone(repo, uri, localPath, options);
-	if (err != 0 && credentialAttempts_ == 1 && triedSshAgent_)
-		err = git_clone(repo, uri, localPath, options); // Necessary under Windows, not on MacOS
+	if (err != 0 && shouldRetryWithoutAgent_())
+	{
+		resetAttempt_();
+		err = git_clone(repo, uri, localPath, options);
+	}
+	if (err != 0)
+		explainFailure_();
 	progressFunction_ = MLExpr();
-	credentialAttempts_ = 0;
 	return (err == 0);
 }
 
 bool RemoteConnector::connect_(git_direction direction)
 {
-	int result = git_remote_connect(remote_, direction, &callbacks_, NULL, NULL);
-	if (result != 0 && credentialAttempts_ == 1 && triedSshAgent_)
-		result = git_remote_connect(remote_, direction, &callbacks_, NULL, NULL);
-	credentialAttempts_ = 0;
+	skipSshAgent_ = false;
+	resetAttempt_();
+	git_error_clear();
+	int result = git_remote_connect(remote_, direction, &callbacks_, &proxyOptions_, NULL);
+	if (result != 0 && shouldRetryWithoutAgent_())
+	{
+		resetAttempt_();
+		result = git_remote_connect(remote_, direction, &callbacks_, &proxyOptions_, NULL);
+	}
+	if (result != 0)
+		explainFailure_();
 	return (result == 0);
 }
 
+void RemoteConnector::resetAttempt_()
+{
+	triedDefaultCredentials_ = false;
+	triedSshAgent_ = false;
+	triedKeyFile_ = false;
+	rejectedHostKey_.clear();
+	pushRejection_.clear();
+}
 
-int RemoteConnector::AcquireCredsCallback(git_cred** cred, const char* url, const char *username, unsigned int allowed_types, void* payload)
+/// ssh-agent authentication normally either succeeds or fails with GIT_EAUTH, and then libgit2 asks for
+/// the next credentials (the key file) by itself. But some agent failures, like a protocol error, abort
+/// the whole connection. Only then try once more, with the key file alone. A failure that has nothing to
+/// do with the agent (the repo doesn't exist, the user aborted, ...) is reported as it is.
+bool RemoteConnector::shouldRetryWithoutAgent_()
+{
+	if (!triedSshAgent_ || triedKeyFile_ || skipSshAgent_ || !FileExists(keyFile_))
+		return false;
+	if (libData_ && libData_->AbortQ())
+		return false;
+	const git_error* error = git_error_last();
+	if (error == NULL || error->klass != GIT_ERROR_SSH || error->message == NULL ||
+			strncmp(error->message, "error authenticating", strlen("error authenticating")) != 0)
+		return false;
+	skipSshAgent_ = true;
+	return true;
+}
+
+void RemoteConnector::explainFailure_()
+{
+	// libgit2 just says "invalid or unknown remote ssh hostkey"
+	if (!rejectedHostKey_.empty())
+		git_error_set_str(GIT_ERROR_SSH, rejectedHostKey_.c_str());
+}
+
+// A credentials callback must either create a credential and return 0, or return an error (or
+// GIT_PASSTHROUGH): libgit2 crashes on HTTP(S) remotes if it returns 0 without one. Every path below
+// either creates one or sets an error message that says why there's none.
+int RemoteConnector::AcquireCredsCallback(git_credential** cred, const char* url, const char* username, unsigned int allowed_types, void* payload)
 {
 	RemoteConnector* connector = static_cast<RemoteConnector*>(payload);
-	const int MaxAttempts = 3;
-	connector->credentialAttempts_++;
 
-	if (connector->credentialAttempts_ > MaxAttempts)
-		return -1;
+	// SSH asks for the user name first if the URL doesn't have one (ssh://host/path or host:path).
+	if ((allowed_types & GIT_CREDENTIAL_USERNAME) != 0)
+		return git_credential_username_new(cred, (username != NULL && *username != '\0') ? username : "git");
 
-	if ((allowed_types & GIT_CREDTYPE_DEFAULT) != 0)
+	if ((allowed_types & GIT_CREDENTIAL_SSH_KEY) != 0)
+		return connector->sshKeyCredentials_(cred, username);
+
+	// e.g., Negotiate (Kerberos) or NTLM authentication with the current user's credentials
+	if ((allowed_types & GIT_CREDENTIAL_DEFAULT) != 0 && !connector->triedDefaultCredentials_)
 	{
-		git_cred_default_new(cred);
+		connector->triedDefaultCredentials_ = true;
+		return git_credential_default_new(cred);
 	}
-	else if ((allowed_types & GIT_CREDTYPE_SSH_KEY) != 0 && !connector->keyFile_.empty())
+
+	// Don't show the URL: it may contain a password.
+	bool http = url != NULL && (strncmp(url, "http://", 7) == 0 || strncmp(url, "https://", 8) == 0);
+	if (http && username != NULL && *username != '\0')
+		git_error_set_str(GIT_ERROR_HTTP, "the remote rejected the credentials in its URL");
+	else if (http)
+		git_error_set_str(GIT_ERROR_HTTP, "the remote requires authentication. GitLink can't ask for a user name and "
+			"password: use an SSH URL, or put the credentials in the URL (https://user:token@host/...)");
+	else
+		git_error_set_str(GIT_ERROR_SSH, "the SSH server doesn't accept public key authentication, which is the "
+			"only kind GitLink supports");
+	return GIT_EAUTH;
+}
+
+/// Offers each source of SSH keys once: first ssh-agent, then the key file ($GitCredentialsFile).
+int RemoteConnector::sshKeyCredentials_(git_credential** cred, const char* username)
+{
+	if (!triedSshAgent_ && !skipSshAgent_)
 	{
-		if (connector->credentialAttempts_ == 1)
+		triedSshAgent_ = true;
+		return git_credential_ssh_key_from_agent(cred, username);
+	}
+
+	if (!triedKeyFile_ && FileExists(keyFile_))
+	{
+		triedKeyFile_ = true;
+		std::string privateKey = keyFile_;
+		std::string publicKey = keyFile_ + ".pub";
+		bool hasPublicKey = FileExists(publicKey);
+#if WIN
+		privateKey = KeyFileNameForLibssh2(privateKey);
+		if (hasPublicKey)
+			publicKey = KeyFileNameForLibssh2(publicKey);
+		hasPublicKey = hasPublicKey && !publicKey.empty();
+		if (privateKey.empty())
 		{
-			git_cred_ssh_key_from_agent(cred, username);
-			connector->triedSshAgent_ = true;
+			std::string message = "the key file " + keyFile_ + " can't be read, because its path contains characters "
+				"that the system's code page can't represent. Move it, and set $GitCredentialsFile accordingly, or add the key to ssh-agent";
+			git_error_set_str(GIT_ERROR_SSH, message.c_str());
+			return GIT_EAUTH;
 		}
-		else
-		{
-			std::string keyFile(connector->keyFile_);
-			git_cred_ssh_key_new(cred, username, NULL, keyFile.c_str(), "");
-		}
+#endif
+		return git_credential_ssh_key_new(cred, username, hasPublicKey ? publicKey.c_str() : NULL, privateKey.c_str(), "");
 	}
-	else if ((allowed_types & GIT_CREDTYPE_USERPASS_PLAINTEXT) != 0)
+
+	std::string message = "SSH authentication";
+	if (username != NULL && *username != '\0')
+		message += std::string(" as \"") + username + "\"";
+	message += " failed: ";
+	if (triedSshAgent_)
+		message += "ssh-agent isn't running or has no key that the server accepts, and ";
+	if (triedKeyFile_)
+		message += "the server didn't accept the key file " + keyFile_ + " (if it is protected by a passphrase, "
+			"add it to ssh-agent, e.g., with ssh-add: GitLink can't ask for passphrases)";
+	else if (keyFile_.empty())
+		message += "no key file was given ($GitCredentialsFile)";
+	else
+		message += "the key file " + keyFile_ + " ($GitCredentialsFile) doesn't exist";
+	git_error_set_str(GIT_ERROR_SSH, message.c_str());
+	return GIT_EAUTH;
+}
+
+int RemoteConnector::CertificateCheckCallback(git_cert* cert, int valid, const char* host, void* payload)
+{
+	RemoteConnector* connector = static_cast<RemoteConnector*>(payload);
+
+	// Leave the decision to libgit2: HTTPS certificates are checked against the system's certificate store,
+	// and SSH host keys against ~/.ssh/known_hosts. But explain why it rejected an SSH host key.
+	if (!valid && cert != NULL && cert->cert_type == GIT_CERT_HOSTKEY_LIBSSH2)
 	{
-		// git_cred_userpass_plaintext(cred, userName, password);
+		const git_cert_hostkey* hostkey = reinterpret_cast<const git_cert_hostkey*>(cert);
+		std::string message = std::string("the SSH host key of ") + (host != NULL ? host : "the remote");
+		if ((hostkey->type & GIT_CERT_SSH_SHA256) != 0)
+			message += " (" + SHA256Fingerprint(hostkey->hash_sha256) + ")";
+		message += " is not in " + KnownHostsFile() + ", or doesn't match the key recorded there. If you trust "
+			"this host, connect to it once with ssh or git to add its key, then try again";
+		connector->rejectedHostKey_ = message;
 	}
-	else if ((allowed_types & GIT_CREDTYPE_SSH_INTERACTIVE) != 0)
-	{
-		// git_cred_ssh_interactive_new(cred, username_from_url, promptCallback, payload);
-	}
-	else if ((allowed_types & GIT_CREDTYPE_SSH_CUSTOM) != 0)
-	{
-		// git_cred_ssh_custom_new(cred, username_from_url, promptCallback, payload);
-	}
-	// not implemented and doesn't need to be
-	// else if ((allowed_types & GIT_CREDTYPE_SSH_CUSTOM) != 0)
+	return GIT_PASSTHROUGH;
+}
+
+int RemoteConnector::PushUpdateReferenceCallback(const char* refname, const char* status, void* payload)
+{
+	RemoteConnector* connector = static_cast<RemoteConnector*>(payload);
+
+	// status is NULL if the remote updated the reference, or else the reason it didn't.
+	if (status != NULL && connector->pushRejection_.empty())
+		connector->pushRejection_ = std::string(refname != NULL ? refname : "") + ": " + status;
 	return 0;
 }
 
-int RemoteConnector::TransferProgressCallback(const git_transfer_progress* stats, void* payload)
+int RemoteConnector::TransferProgressCallback(const git_indexer_progress* stats, void* payload)
 {
 	RemoteConnector* connector = static_cast<RemoteConnector*>(payload);
 	if (connector->libData_ && connector->libData_->AbortQ())
