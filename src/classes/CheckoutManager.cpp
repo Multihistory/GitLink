@@ -21,6 +21,10 @@
 #include "MLHelper.h"
 #include "RepoStatus.h"
 
+#if MAC || WIN
+static const char noCaseFolding[] = "a file name could not be converted to lower case";
+#endif
+
 CheckoutManager::CheckoutManager(GitLinkRepository& repo)
 	: repo_(repo)
 {
@@ -43,7 +47,6 @@ bool CheckoutManager::initCheckout(WolframLibraryData libData, const char* ref, 
 
 	// The checkout is forced, so it must not go ahead unless every changed path has been compared with the status,
 	// e.g., if the user aborts while the file names are compared.
-	const char* noCaseFolding = "a file name could not be converted to lower case";
 #if MAC || WIN // case-insensitive file systems
 	if (!status.convertFileNamesToLower(libData))
 	{
