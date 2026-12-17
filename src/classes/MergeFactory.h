@@ -40,9 +40,9 @@ public:
 	MLExpr handleConflicts(WolframLibraryData libData, git_index* index);
 
 	/// While a merge is in progress (as GitMerge with "AllowCommit" -> False, or git merge --no-commit, leave
-	/// it), a commit whose only parent is HEAD is the merge commit: this makes parents HEAD and the heads being
-	/// merged (MERGE_HEAD), as git commit does. It returns whether it did, in which case the merge state should
-	/// be cleaned up once the commit is made.
+	/// it), a commit on HEAD whose only parent is HEAD is the merge commit: this makes parents HEAD and the heads
+	/// being merged (MERGE_HEAD), as git commit does. It returns whether it did, in which case the merge state
+	/// should be cleaned up once HEAD is on the commit. Only call it for a commit which goes on HEAD.
 	static bool addMergeHeads(const GitLinkRepository& repo, GitLinkCommitDeque& parents);
 
 

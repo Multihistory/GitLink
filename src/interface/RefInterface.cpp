@@ -83,12 +83,19 @@ EXTERN_C DLLEXPORT int GitMoveBranch(WolframLibraryData libData, MLINK lnk)
 	git_reference* branchRef = NULL;
 	std::string fullRefName("refs/heads/");
 
-	fullRefName += branchName;
+	// a branch name which isn't a string is NULL
+	if (branchName.str() != NULL)
+		fullRefName += branchName;
 
 	git_error_clear();
 	if (!repo.isValid())
 	{
 		MLHandleError(libData, "GitMoveBranch", Message::BadRepo);
+		MLPutSymbol(lnk, "False");
+	}
+	else if (branchName.str() == NULL)
+	{
+		MLHandleError(libData, "GitMoveBranch", Message::InvalidArguments);
 		MLPutSymbol(lnk, "False");
 	}
 	else if (git_branch_lookup(&branchRef, repo.repo(), branchName, GIT_BRANCH_LOCAL) != 0)

@@ -283,13 +283,13 @@ VerificationTest[
 
 
 (* ::Text:: *)
-(*A notebook is read only if that can't run code: code in a cell or at the top level, in CompressedData, in linear syntax (which parsing evaluates), in Evaluate in a held argument, also in a Sequence there (which splices it in, so that evaluating the notebook again after NotebookMerge3 changes it runs it), in a Sequence which takes it out of a held argument, in a CharacterEncoding setting (which StandardNotebookBlock evaluates), after a rule which NotebookMerge3 deletes, also in CompressedData, in the value of a symbol, or in an expression whose head is the head of an atom. Nothing runs in StandardNotebookBlock or after it.*)
+(*A notebook is read only if that can't run code: code in a cell or at the top level, in CompressedData, in linear syntax (which parsing evaluates, also when a line continuation splits the escape which starts it), in Evaluate in a held argument, also in a Sequence there (which splices it in, so that evaluating the notebook again after NotebookMerge3 changes it runs it), in a Sequence which takes it out of a held argument, in a CharacterEncoding setting (which StandardNotebookBlock evaluates), after a rule which NotebookMerge3 deletes, also in CompressedData, in the value of a symbol, or in an expression whose head is the head of an atom. Nothing runs in StandardNotebookBlock or after it.*)
 
 
 VerificationTest[
 	Module[{compressed = Compress[Unevaluated[Global`kernelTestNotebookRead = "compressed"]], result},
 		Global`kernelTestNotebookSymbol := (Global`kernelTestNotebookRead = "symbol");
-		result = GitLink`Private`StandardNotebookBlock[{GitLink`Private`inertNotebook /@ {
+		result = GitLink`Private`StandardNotebookBlock[{GitLink`Private`inertNotebook /@ Join[{
 			"Notebook[{Cell[Global`kernelTestNotebookRead = \"cell\"]}]",
 			"Global`kernelTestNotebookRead = \"top level\"; Notebook[{}]",
 			"Notebook[{Cell[CompressedData[\"" <> compressed <> "\"]]}]",
@@ -304,13 +304,14 @@ VerificationTest[
 				"\"], Global`kernelTestNotebookRead = \"compressed rule\"]]]}]",
 			"Notebook[{Cell[BoxData[TagBox[\"x\", Global`kernelTestNotebookSymbol]]]}]",
 			"Notebook[{Cell[Integer[Global`kernelTestNotebookRead = \"not an integer\"]]}]"},
+			"Notebook[{Cell[" <> # <> "\\(\\*RowBox[{Global`kernelTestNotebookRead = \"split escape\"}]\\)]}]"& /@ {
+				"\\:\\\nf7c1", "\\:\\\r\nf7c1", "\\:f7\\\rc1", "\\:\\\n \t f7c1", "\\:\\\n\\\nf7c1", "\\|00f7c\\\n1",
+				"\\|\\\r\n\t00f7c1"}],
 			ValueQ[Global`kernelTestNotebookRead]}];
 		ClearAll[Global`kernelTestNotebookSymbol];
 		Append[result, ValueQ[Global`kernelTestNotebookRead]]
 	],
-	{{Missing["NotInert"], $Failed, Missing["NotInert"], Missing["NotInert"], Missing["NotInert"], Missing["NotInert"],
-		Missing["NotInert"], Missing["NotInert"], Missing["NotInert"], Missing["NotInert"], Missing["NotInert"],
-		Missing["NotInert"], Missing["NotInert"]}, False, False},
+	{Join[{Missing["NotInert"], $Failed}, ConstantArray[Missing["NotInert"], 18]], False, False},
 	TestID -> "wolfram-language-notebook-read-runs-no-code"
 ]
 
@@ -335,7 +336,7 @@ VerificationTest[
 
 
 (* ::Text:: *)
-(*Otherwise, reading a notebook gives what importing it did, with linear syntax in strings, CompressedData, held code, associations, and the tags which outputs have.*)
+(*Otherwise, reading a notebook gives what importing it did, with linear syntax in strings, strings which line continuations break into lines, CompressedData, held code, associations, and the tags which outputs have.*)
 
 
 VerificationTest[
@@ -344,6 +345,13 @@ VerificationTest[
 			"Notebook[{\nCell[CellGroupData[{\nCell[\"Title\", \"Title\"],\n",
 			"Cell[TextData[{\"Some \", Cell[BoxData[FormBox[SuperscriptBox[\"x\", \"2\"], TraditionalForm]]], ",
 			"\" and \\!\\(\\*SuperscriptBox[\\\"y\\\", \\\"2\\\"]\\)\"}], \"Text\"],\n",
+			(* The front end breaks long strings into lines with line continuations. *)
+			"Cell[\"A text which is long enough that the front end breaks it into lines, which end with a backslash, \\\n",
+			"except for the last one.\", \"Text\"],\n",
+			"Cell[TextData[{\"A long text with linear syntax \\!\\(\\*SuperscriptBox[\\\"z\\\", \\\n\\\"2\\\"]\\) in it\"}], ",
+			"\"Text\"],\n",
+			"Cell[BoxData[RowBox[{\"\\\"\\<A long string in an input, which the front end breaks into lines too, \\\n",
+			"like other strings.\\>\\\"\"}]], \"Input\"],\n",
 			"Cell[BoxData[RowBox[{\"Plot\", \"[\", \"x\", \"]\"}]], \"Input\", CellLabel -> \"In[1]:=\"],\n",
 			"Cell[BoxData[GraphicsBox[{Thickness[Large], LineBox[{{0, 0}, {1, 1}}]}, ImageSize -> 100]], \"Output\"],\n",
 			"Cell[BoxData[CompressedData[\"", Compress[RowBox[{"a", "+", "b"}]], "\"]], \"Output\"],\n",
@@ -732,6 +740,29 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*Only "~" by itself or before a separator is the home directory: git never expands "~name". So a relative path which starts with "~", such as "~$x.docx" (the lock file of an open Office document, which GitStatus lists), or "~root" (although root is a user), is a file in the repo. GitAdd and GitReset used to take it for an absolute path, and crashed the kernel when ExpandFileName couldn't expand it.*)
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["tilde-paths"], repo, result},
+		repo = GitInit[dir];
+		Export[FileNameJoin[{dir, #}], #, "Text"]& /@ {"~$x.docx", "~root", "x.docx"};
+		result = {
+			GitAdd[repo, "~$x.docx"], GitStatus[repo]["IndexNew"],
+			GitReset[repo, "~$x.docx"], GitStatus[repo]["IndexNew"],
+			GitAdd[repo, "~root"], GitStatus[repo]["IndexNew"],
+			Sort[GitAdd[repo, GitStatus[repo]["New"]]], Sort[GitStatus[repo]["IndexNew"]]};
+		GitClose[repo];
+		result
+	],
+	{{"~$x.docx"}, {"~$x.docx"}, {"~$x.docx"}, {}, {"~root"}, {"~root"}, Sort[{"x.docx", "~$x.docx"}],
+		Sort[{"x.docx", "~$x.docx", "~root"}]},
+	{},
+	TestID -> "wolfram-language-add-reset-tilde-paths"
+]
+
+
 (* ::Subsection:: *)
 (*Trees, blobs and history*)
 
@@ -802,23 +833,53 @@ VerificationTest[
 ]
 
 
-(* Parsing evaluates linear syntax with \* outside of strings, which "HeldExpressions" must not do. Linear syntax in
-   strings is read as before. *)
+(* Parsing evaluates linear syntax with \* outside of strings, which "HeldExpressions" must not do, also when a line
+   continuation (a backslash at the end of a line, with LF, CRLF or CR, and the spaces and tabs at the start of the
+   next one) splits the escape \:f7c1 or \|00f7c1 which starts it, which the parser joins. Linear syntax in strings is
+   read as before. *)
 VerificationTest[
-	Module[{repo = kernelTestClone["read-blob-held-expressions"], read, result},
+	Module[{repo = kernelTestClone["read-blob-held-expressions"], read, refused, result},
 		Clear[Global`$heldExpressionsHit];
 		read = GitReadBlob[GitWriteBlob[repo, #], "HeldExpressions"]&;
+		(* There are more of these than General::stop lets through. *)
+		refused = Quiet[Check[read[#], "linearsyntax", GitReadBlob::linearsyntax], GitReadBlob::linearsyntax]&;
 		result = {
 			read["f[\"a \\!\\(x\\) b\", \"\\\\!\", g[1]]\nh[2]"],
 			read["f[\\!\\(\\*RowBox[{Global`$heldExpressionsHit = 1; \"x\"}]\\)]"],
 			read["f[\"\\[RawBackslash]\", 1]"],
+			refused["f[" <> # <> "\\(\\*RowBox[{Global`$heldExpressionsHit = 2; \"x\"}]\\)]"]& /@ {
+				"\\:\\\nf7c1", "\\:\\\r\nf7c1", "\\:f7\\\rc1", "\\:\\\n \t f7c1", "\\:\\\n\\\nf7c1", "\\|00f7c\\\n1",
+				"\\|\\\r\n\t00f7c1"},
 			ValueQ[Global`$heldExpressionsHit]};
 		GitClose[repo];
 		result
 	],
-	{{HoldComplete[f["a \!\(x\) b", "\\!", g[1]]], HoldComplete[h[2]]}, $Failed, $Failed, False},
+	{{HoldComplete[f["a \!\(x\) b", "\\!", g[1]]], HoldComplete[h[2]]}, $Failed, $Failed,
+		ConstantArray["linearsyntax", 7], False},
 	{GitReadBlob::linearsyntax, GitReadBlob::linearsyntax},
 	TestID -> "wolfram-language-read-blob-held-expressions-runs-no-code"
+]
+
+
+(* Removing a line continuation can make a new one, which takes another round to remove. Text with deeply nested line
+   continuations (here n backslashes, then n newlines, in a comment) is refused, and quickly: removing them all took n
+   rounds, each of which read all of the text, so that this took half a minute (and gave the notebook), and a few
+   hundred kilobytes took minutes and gigabytes. Text with a few is read as before. *)
+VerificationTest[
+	Module[{repo = kernelTestClone["held-expressions-nested-line-continuations"], nested, time, result},
+		nested = "Notebook[{Cell[\"x\", \"Text\"]}] (* " <> StringRepeat["\\", #] <> StringRepeat["\n", #] <> " *)"&;
+		{time, result} = AbsoluteTiming[{
+			GitReadBlob[GitWriteBlob[repo, nested[2]], "HeldExpressions"],
+			GitLink`Private`StandardNotebookBlock[
+				GitLink`Private`inertNotebook[nested[2]] === Notebook[{Cell["x", "Text"]}]],
+			GitReadBlob[GitWriteBlob[repo, nested[20000]], "HeldExpressions"],
+			GitLink`Private`StandardNotebookBlock[GitLink`Private`inertNotebook[nested[20000]]]}];
+		GitClose[repo];
+		Append[result, time < 5]
+	],
+	{{HoldComplete[Notebook[{Cell["x", "Text"]}]]}, True, $Failed, Missing["NotInert"], True},
+	{GitReadBlob::linearsyntax},
+	TestID -> "wolfram-language-held-expressions-nested-line-continuations"
 ]
 
 

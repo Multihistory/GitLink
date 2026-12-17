@@ -260,6 +260,31 @@ VerificationTest[
 
 
 (* ::Text:: *)
+(*A path, branch or command that isn't a string gives a message, rather than crashing the kernel (GitAdd and GitReset passed an unevaluated expression for a path that ExpandFileName couldn't expand)*)
+
+
+VerificationTest[
+	Module[{dir = plumbingRepoCopy["plumbingNonStringPathRepo"], gitDirectory, results},
+		gitDirectory = FileNameJoin[{dir, ".git"}];
+		results = {
+			GL`GitAddRemovePath[gitDirectory, File["README"], "GitAdd", False],
+			GL`GitAddRemovePath[gitDirectory, File["README"], "GitReset", False],
+			GL`GitAddRemovePath[gitDirectory, "README", File["GitAdd"], False],
+			GL`GitMoveBranch[gitDirectory, File["master"], $PlumbingHead, None],
+			GL`GitCherryPickCommit[gitDirectory, $PlumbingHead, $PlumbingHead, File["master"]],
+			GL`GitBranchQ[gitDirectory, "master"]
+		};
+		GitClose[GitOpen[dir]];
+		results
+	],
+	{{}, {}, {}, False, $Failed, True},
+	{GitAdd::invalidarguments, GitReset::invalidarguments, General::invalidarguments,
+		GitMoveBranch::invalidarguments, GitCherryPick::invalidarguments},
+	TestID -> "Plumbing-NonStringPath"
+]
+
+
+(* ::Text:: *)
 (*A signature without an email address (this crashed the kernel)*)
 
 

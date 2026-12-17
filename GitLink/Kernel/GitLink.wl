@@ -170,6 +170,7 @@ Block[{path, libraryDirectories, $LibraryPath = $LibraryPath, libname, libfile},
 		GL`GitInit = glFunctionLoad[True, "GitInit"];
 		GL`GitFetch = glFunctionLoad[True, "GitFetch"];
 		GL`GitCommit = glFunctionLoad[True, "GitCommit"];
+		GL`GitCleanupOperationState = glFunctionLoad[True, "GitCleanupOperationState"];
 		GL`GitPush = glFunctionLoad[True, "GitPush"];
 		GL`GitCherryPick = glFunctionLoad[True, "GitCherryPick"];
 		GL`GitMerge = glFunctionLoad[True, "GitMerge"];
@@ -598,7 +599,7 @@ GitCommit[repo_GitRepo, log_String, tree_, parents_List, opts:OptionsPattern[]] 
 		{resolvedTree = tree,
 		indexTree = GL`GitIndexTree[repo],
 		resolvedParents = ToGitObject[repo, #]& /@ parents,
-		commitMessage, result},
+		commitMessage, headUpdate, result},
 
 		(* figure out the tree to be committed *)
 		If[resolvedTree === Automatic, resolvedTree = indexTree];
@@ -608,32 +609,66 @@ GitCommit[repo_GitRepo, log_String, tree_, parents_List, opts:OptionsPattern[]] 
 			Message[GitCommit::badcommitish]; Throw[$Failed, GitCommit]];
 		
 		commitMessage = If[TrueQ[OptionValue["StripCommentLines"]], stripCommentLines[log], log];
-		
+
+		(* Resolve what to do about HEAD before the commit is created (which changes no refs), as only a commit which
+		   is to go on HEAD concludes a merge in progress, and gets the merged heads as parents. A test which is
+		   neither True nor False (isHeadBranch of a GitObject) leaves HEAD and the branches alone. The properties are
+		   read afresh, as they were after the commit. *)
+		FlushRepoPropertiesCache[repo["GitDirectory"]];
+		headUpdate = Replace[
+			Which[
+				TrueQ[GitProperties[repo, "BareQ"]],
+					None,
+				(* the first commit on a new branch *)
+				TrueQ[repo["EmptyQ"]] || TrueQ[repo["UnbornHeadQ"]] && parents === {},
+					"CreateHeadBranch",
+				parents === {},
+					None,
+				indexTree === resolvedTree && isHeadBranch[repo, parents[[1]]],
+					"MoveHeadBranch",
+				(* HEAD's commit, as "HEAD" when HEAD is detached, as a SHA or as another reference, but not as a local
+				   branch, which is moved as with any other tree (it didn't move, and HEAD was detached onto the commit) *)
+				indexTree === resolvedTree && ToGitObject[repo, parents[[1]]] === ToGitObject[repo, "HEAD"] &&
+						!TrueQ[GitBranchQ[repo, parents[[1]]]],
+					"SetHead",
+				isHeadBranch[repo, parents[[1]]],
+					"RelocateHeadBranch",
+				parents[[1]] === "HEAD", (* detached *)
+					"CheckoutHead",
+				GitBranchQ[repo, parents[[1]]],
+					"MoveBranch",
+				True,
+					None
+			],
+			Except[_String] -> None];
+
 		(* create the commit *)
 		result = GL`GitCommit[repo["GitDirectory"], commitMessage, resolvedTree, resolvedParents,
 			signatureWithNumericTimeZone[OptionValue["AuthorSignature"]],
-			signatureWithNumericTimeZone[OptionValue["CommitterSignature"]]];
+			signatureWithNumericTimeZone[OptionValue["CommitterSignature"]],
+			MemberQ[{"MoveHeadBranch", "SetHead", "RelocateHeadBranch", "CheckoutHead"}, headUpdate]];
 
-		(* resolve what to do about HEAD *)
-		Which[
-			!GitCommitQ[result] || TrueQ[GitProperties[repo, "BareQ"]],
-				0,
-			(* the first commit on a new branch *)
-			TrueQ[repo["EmptyQ"]] || TrueQ[repo["UnbornHeadQ"]] && parents === {},
-				GitCreateBranch[repo, unbornHeadBranch[repo], result],
-			parents === {},
-				0,
-			indexTree === resolvedTree && isHeadBranch[repo, parents[[1]]],
-				GitMoveBranch[repo["HeadBranch"], result],
-			indexTree === resolvedTree && ToGitObject[repo, parents[[1]]] === ToGitObject[repo, "HEAD"], (* detached *)
-				GL`GitSetHead[repo["GitDirectory"], GitSHA[result]],
-			isHeadBranch[repo, parents[[1]]],
-				relocateHeadBranchIfItExists[repo, result, GitCommit],
-			parents[[1]] === "HEAD", (* detached *)
-				GitCheckoutReference[repo, result],
-			GitBranchQ[repo, parents[[1]]],
-				GitMoveBranch[parents[[1]], result]
-		];
+		(* A commit which goes on HEAD ends the merge, cherry-pick or revert in progress (or the files that
+		   git merge --squash leaves), as git commit does, but only once HEAD is on it: when HEAD moves to it, the
+		   library does that, and when HEAD's branch moves to it, this does. *)
+		If[TrueQ[GitCommitQ[result]],
+			Switch[headUpdate,
+				"CreateHeadBranch",
+					GitCreateBranch[repo, unbornHeadBranch[repo], result],
+				"MoveHeadBranch",
+					If[TrueQ[GitMoveBranch[repo["HeadBranch"], result]],
+						GL`GitCleanupOperationState[repo["GitDirectory"]]],
+				"SetHead",
+					GL`GitSetHead[repo["GitDirectory"], GitSHA[result]],
+				"RelocateHeadBranch",
+					relocateHeadBranchIfItExists[repo, result, GitCommit],
+				"CheckoutHead",
+					GitCheckoutReference[repo, result],
+				"MoveBranch",
+					GitMoveBranch[parents[[1]], result],
+				None,
+					Null
+			]];
 		result
 	], GitCommit];
 
@@ -774,11 +809,14 @@ GitPush[repo_GitRepo, remote_String, branch_String, OptionsPattern[]] :=
    resolved (e.g. /private/tmp/repo for /tmp/repo on macOS), so if the path isn't in it as given, compare the paths
    with symbolic links resolved too: those in its directory, and then, for a directory, all of them (a symbolic link
    to the working directory). An absolute path outside the working directory can't match anything, which head
-   (GitAdd or GitReset) says. *)
+   (GitAdd or GitReset) says. A path which can't be expanded is left alone too, so that the library always gets a
+   string. *)
 repoRelativePath[repo_GitRepo, path_String, head_Symbol] :=
-	Module[{workingDirectory = repo["WorkingDirectory"], resolvedWorkingDirectory, relative},
+	Module[{workingDirectory = repo["WorkingDirectory"], expanded, resolvedWorkingDirectory, relative},
 		If[!StringQ[workingDirectory] || !absolutePathQ[path], Return[path]];
-		relative = pathRelativeToDirectory[ExpandFileName[path], ExpandFileName[workingDirectory]];
+		expanded = Quiet[ExpandFileName[path]];
+		If[!StringQ[expanded], Return[path]];
+		relative = pathRelativeToDirectory[expanded, ExpandFileName[workingDirectory]];
 		If[relative === None,
 			resolvedWorkingDirectory = Replace[Quiet[AbsoluteFileName[workingDirectory]],
 				Except[_String] :> ExpandFileName[workingDirectory]];
@@ -817,7 +855,10 @@ resolveDirectoryLinks[path_String] :=
 		If[StringQ[resolved], FileNameJoin[Join[{resolved}, rest, {FileNameTake[expanded]}]], expanded]
 	];
 
-absolutePathQ[path_String] := StringMatchQ[path, ("/" | "~" | "\\\\" | (LetterCharacter ~~ ":" ~~ ("\\" | "/"))) ~~ ___];
+(* Only "~" by itself or before a separator is the home directory. git never expands "~name", so a path such as
+   "~$report.docx" (the lock file of an open Office document) is a file in the repo, like other relative paths. *)
+absolutePathQ[path_String] :=
+	StringMatchQ[path, ("/" | ("~" ~~ ("/" | "\\" | EndOfString)) | "\\\\" | (LetterCharacter ~~ ":" ~~ ("\\" | "/"))) ~~ ___];
 
 
 Options[GitAdd] = {"Force"->False};
@@ -1392,16 +1433,31 @@ any code. Parsing evaluates linear syntax with \* (\!\(\*...\)) outside of strin
 a placeholder character before parsing, and restored in strings afterwards. It gives Missing["NotInert"] for text
 with a \! outside of strings, or which could give a \! or a backslash in another way, or which has the placeholder
 already.
+
+The parser joins the lines of a line continuation (a backslash at the end of a line, and the spaces and tabs at the
+start of the next one), also in the middle of an escape such as \:f7c1, so the text is checked with its line
+continuations removed too. Removing them can make new ones (from a backslash before one), so they are removed again,
+and the text is checked after each round. That can only refuse more text, never less. Text which still has a line
+continuation after $lineContinuationRounds rounds is refused too: each round reads all of the text, and nested line
+continuations (n backslashes, then n newlines) would take n rounds, so that a blob of a few hundred kilobytes took
+minutes and gigabytes. Files have line continuations which take one round to remove, and very rarely two.
 *)
 $linearSyntaxStart = FromCharacterCode[16^^F7C1];
 $linearSyntaxPlaceholder = FromCharacterCode[16^^FDD0];
 $linearSyntaxUnsafeText = RegularExpression[
 	"(?i)" <> $linearSyntaxStart <> "|" <> $linearSyntaxPlaceholder <>
 	"|\\\\(:f7c1|\\|00f7c1|:fdd0|\\|00fdd0|:005c|\\.5c|\\|00005c|134|\\[RawBackslash\\])"];
+$lineContinuation = "\\" ~~ ("\r\n" | "\n" | "\r") ~~ (" " | "\t") ...;
+$lineContinuationRounds = 8;
 
 heldWithoutLinearSyntax[text_String] :=
-	Module[{held},
-		If[StringContainsQ[text, $linearSyntaxUnsafeText], Return[Missing["NotInert"]]];
+	Module[{joined, held},
+		(* the text, and the text after each round of removing line continuations, until none are left, or for at most
+		   $lineContinuationRounds rounds *)
+		joined = NestWhileList[StringReplace[#, $lineContinuation -> ""]&, text, UnsameQ, 2, $lineContinuationRounds];
+		If[AnyTrue[joined, StringContainsQ[#, $linearSyntaxUnsafeText]&] ||
+				StringContainsQ[Last[joined], $lineContinuation],
+			Return[Missing["NotInert"]]];
 		held = ToExpression[StringReplace[text, "\\!" -> "\\:fdd0"], InputForm, HoldComplete];
 		If[StringContainsQ[text, "\\!"],
 			(* _String also matches expressions such as String[code], which StringReplace would evaluate. *)
