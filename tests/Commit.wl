@@ -25,10 +25,10 @@ VerificationTest[
 		CreateFile[FileNameJoin[{$RepoDirectory, "foo"}]];
 		GitAdd[$Repo, FileNameJoin[{$RepoDirectory, "foo"}]];
 		c=GitCommit[$Repo, "message"];
-		Echo@{GitCommitQ[c], c["Message"], c["Parents"]}
+		{GitCommitQ[c], c["Message"], c["Parents"], ToGitObject[$Repo, "HEAD"] === c, $Repo["HeadBranch"]}
 	]]
 	,
-	{True, "message", {}}	
+	{True, "message", {}, True, "master"}
 ]
 
 
@@ -43,6 +43,9 @@ VerificationTest[
 	,
 	{True, "message", {}, "j", "k", True}	
 ]
+
+
+Quiet[DeleteDirectory[$RepoRootDirectory, DeleteContents->True]];
 
 
 EndTestSection[]

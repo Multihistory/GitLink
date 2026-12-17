@@ -13,6 +13,7 @@ BeginPackage["GitLink`"];
 
 $GitLibraryPath;
 $GitLibraryInformation;
+$GitCredentialsFile;
 InitializeGitLibrary;
 
 GitRepoQ;
@@ -70,6 +71,11 @@ ViewConflict;
 ShowRepoViewer;
 
 
+$GitCredentialsFile::usage = "$GitCredentialsFile is the private key file which GitLink uses to authenticate with \
+remote repositories over SSH. With the default Automatic, the first of id_ed25519, id_ecdsa, id_rsa and id_dsa \
+which exists in ~/.ssh is used.";
+
+
 Begin["`Private`"];
 
 
@@ -77,10 +83,8 @@ Begin["`Private`"];
 (*InitializeGitLibrary*)
 
 
-$EvaluationFileName = Replace[$InputFileName, "" :> NotebookFileName[EvaluationNotebook[]]]
-
-
-$GitLibraryPath := {}
+(* Directories to look for the library in before this paclet's own. A value set before GitLink is loaded is kept. *)
+If[!MatchQ[$GitLibraryPath, _String | _List], $GitLibraryPath = {}]
 
 
 (* The LibraryResources directory of this paclet, so that its own library is loaded rather than that of another
@@ -107,21 +111,31 @@ glFunctionLoad[True, name_String, argTypes_, resultType_] :=
 glFunctionLoad[False, name_String, argTypes_, resultType_] :=
 	LibraryFunctionLoad[$GitLibrary, name, argTypes, resultType];
 
+(* Defined here rather than in Messages.wl, which is loaded after the library. *)
+InitializeGitLibrary::libnotfound = "The GitLink library for `1` could not be found.";
+InitializeGitLibrary::libload = "The GitLink library `1` could not be loaded.";
+
 InitializeGitLibrary[] := 
-Block[{path, $LibraryPath = Join[$GitLibraryPath, $pacletLibraryResources, $LibraryPath], libname},
+Block[{path, libraryDirectories, $LibraryPath = $LibraryPath, libname, libfile},
+	libraryDirectories = Join[Select[Flatten[{$GitLibraryPath}], StringQ], $pacletLibraryResources];
+	$LibraryPath = Join[libraryDirectories, $LibraryPath];
 	libname = "gitLink";
-	path = FindLibrary[libname];
+	libfile = libname <> Switch[$OperatingSystem, "Windows", ".dll", "MacOSX", ".dylib", _, ".so"];
+	(* Look for the file itself first: FindLibrary can prefer the library of another installed GitLink paclet to
+	   the directories in $LibraryPath. *)
+	path = SelectFirst[FileNameJoin[{#, libfile}]& /@ libraryDirectories, FileExistsQ, FindLibrary[libname]];
 	If[!StringQ[path],
 		$GitLibrary=.;
-		Message[InitializeGitLibrary::libnotfound];
+		Message[InitializeGitLibrary::libnotfound, $SystemID];
 		$Failed,
 		
+		(* If the library can't be loaded (e.g. it needs a newer OS), every function would fail. *)
+		If[Head[LibraryFunctionLoad[path, "GitLibraryInformation", LinkObject, LinkObject]] =!= LibraryFunction,
+			Message[InitializeGitLibrary::libload, path];
+			Return[$Failed]];
+
 		$GitLibrary = path;
-		If[!StringQ[$GitCredentialsFile], $GitCredentialsFile = SelectFirst[
-			FileNameJoin[{$HomeDirectory, ".ssh", #}] & /@ {"id_ed25519", "id_rsa", "id_dsa"},
-			FileExistsQ,
-			FileNameJoin[{$HomeDirectory, ".ssh", "id_rsa"}]
-		]];
+		If[!StringQ[$GitCredentialsFile], $GitCredentialsFile = Automatic];
 
 		GL`GitLibraryInformation = glFunctionLoad[False, "GitLibraryInformation", LinkObject, LinkObject];
 
@@ -184,6 +198,29 @@ Block[{path, $LibraryPath = Join[$GitLibraryPath, $pacletLibraryResources, $Libr
 
 cleanRepo[repo_GitRepo] :=
 	DeleteFile[ FileNames["*.orig", GitProperties[repo, "WorkingDirectory"], Infinity] ]
+
+
+(* The private key file for SSH authentication. Before $GitCredentialsFile was exported, the variable to set was
+   GitLink`Private`$GitCredentialsFile, so that is still honoured. libssh2 doesn't expand "~". *)
+credentialsFile[] := ExpandFileName @ Which[
+	StringQ[$GitCredentialsFile] && $GitCredentialsFile =!= "",
+		$GitCredentialsFile,
+	StringQ[GitLink`Private`$GitCredentialsFile] && GitLink`Private`$GitCredentialsFile =!= "",
+		GitLink`Private`$GitCredentialsFile,
+	True,
+		SelectFirst[
+			FileNameJoin[{$HomeDirectory, ".ssh", #}]& /@ {"id_ed25519", "id_ecdsa", "id_rsa", "id_dsa"},
+			FileExistsQ,
+			FileNameJoin[{$HomeDirectory, ".ssh", "id_rsa"}]
+		]
+]
+
+
+(* The branch an unborn HEAD names. It is not always master: git_repository_init uses init.defaultBranch. *)
+unbornHeadBranch[repo_GitRepo] :=
+	Replace[Quiet[ReadString[FileNameJoin[{repo["GitDirectory"], "HEAD"}]]], {
+		head_String /; StringStartsQ[head, "ref: refs/heads/"] :> StringTrim[StringDrop[head, StringLength["ref: refs/heads/"]]],
+		_ -> "master"}]
 
 
 isHeadBranch[repo_GitRepo, ref_String] := 
@@ -263,10 +300,10 @@ FlushRepoPropertiesCache[] := Clear[GitPropertiesCache]
 Internal`SetValueNoTrack[GitPropertiesCache, True]
 
 
-GitRepo[assoc_Association]["GitDirectory"] = assoc["GitDirectory"];
-GitRepo[assoc_Association]["BareQ"] = assoc["BareQ"];
-GitRepo[assoc_Association]["WorkingDirectory"] = assoc["WorkingDirectory"];
-GitRepo[assoc_Association][prop_] = GitProperties[GitRepo[assoc], prop];
+GitRepo[assoc_Association]["GitDirectory"] := assoc["GitDirectory"];
+GitRepo[assoc_Association]["BareQ"] := assoc["BareQ"];
+GitRepo[assoc_Association]["WorkingDirectory"] := assoc["WorkingDirectory"];
+GitRepo[assoc_Association][prop_] := GitProperties[GitRepo[assoc], prop];
 
 
 GitProperties[repo_GitRepo] := CachedGitProperties[repo["GitDirectory"]];
@@ -294,14 +331,22 @@ GitSHA[GitObject[sha_, _GitRepo]] := sha;
 
 $GitRangeMemoizations = <||>;
 $GitRangeLengthMemoizations = <||>;
+(* Only successful results are remembered: a failure (e.g. a commit which hasn't been fetched yet) may not last. *)
 memoizeRangeSpec[var_, func_, spec_List] :=
-	Module[{sortedSpec = Sort[spec]},
-		If[MatchQ[var[sortedSpec], _Missing], var[sortedSpec] = func @@ sortedSpec, var[sortedSpec]]
+	Module[{sortedSpec = Sort[spec], result},
+		result = var[sortedSpec];
+		If[MissingQ[result],
+			result = func @@ sortedSpec;
+			If[ListQ[result] || IntegerQ[result], var[sortedSpec] = result]];
+		result
 	];
 SetAttributes[memoizeRangeSpec, HoldAll];
 specToGitObject[repo_GitRepo, ref_String] := ToGitObject[repo, ref];
 specToGitObject[repo_GitRepo, Verbatim[Except][ref_String]] := Except[ToGitObject[repo, ref]];
 specToGitObject[repo_GitRepo, arg_] := arg;
+specToGitObjects[repo_GitRepo, head_, spec_List] :=
+	With[{objs = specToGitObject[repo, #]& /@ spec},
+		If[FreeQ[objs, $Failed], objs, Message[MessageName[head, "badcommitish"]]; $Failed]];
 
 GitRange[repo_GitRepo, spec: ((_GitObject | Verbatim[Except][_GitObject])..)] := 
 	memoizeRangeSpec[$GitRangeMemoizations, GL`GitRange[repo["GitDirectory"], False, ##]&, {spec}];
@@ -309,9 +354,9 @@ GitRangeLength[repo_GitRepo, spec: ((_GitObject | Verbatim[Except][_GitObject]).
 	memoizeRangeSpec[$GitRangeLengthMemoizations, GL`GitRange[repo["GitDirectory"], True, ##]&, {spec}];
 
 GitRange[repo_GitRepo, spec: ((_String|_GitObject | Verbatim[Except][_String|_GitObject])..)] :=
-	GitRange[repo, Sequence @@ (specToGitObject[repo, #]& /@ {spec})];
+	Replace[specToGitObjects[repo, GitRange, {spec}], objs_List :> GitRange[repo, Sequence @@ objs]];
 GitRangeLength[repo_GitRepo, spec: ((_String|_GitObject | Verbatim[Except][_String|_GitObject])..)] :=
-	GitRangeLength[repo, Sequence @@ (specToGitObject[repo, #]& /@ {spec})];
+	Replace[specToGitObjects[repo, GitRangeLength, {spec}], objs_List :> GitRangeLength[repo, Sequence @@ objs]];
 
 
 GitAheadBehind[repo_GitRepo, local_String, upstream_String] :=
@@ -419,14 +464,18 @@ Module[{nodeList, treeList, firstLevelList, objs},
 (*Repo management*)
 
 
+(* GitRepos[path] would treat the characters * and @ in the path as wildcards. *)
+samePathQ[path1_String, path2_String] :=
+	If[MemberQ[{"Windows", "MacOSX"}, $OperatingSystem], ToLowerCase[path1] === ToLowerCase[path2], path1 === path2];
+
 GitOpen[path_String]:=
 	Module[{abspath = AbsoluteFileName[path], repos, repo},
-		repos = GitRepos[abspath];
+		repos = If[StringQ[abspath], Select[$GitRepos, samePathQ[First[#], abspath]&], {}];
 		Which[
 			MatchQ[repos, {(_ -> _GitRepo)..}], repos[[1,2]],
 			StringQ[abspath] && GitRepoQ[abspath],
 				repo = GL`GitOpen[abspath];
-				PrependTo[$GitRepos, abspath -> repo];
+				If[MatchQ[repo, _GitRepo], PrependTo[$GitRepos, abspath -> repo], repo = $Failed];
 				repo,
 			True, $Failed]
 	];
@@ -435,7 +484,10 @@ GitOpen[path_String]:=
 (* FIXME: Implement *)
 GitClose[repo_GitRepo] := (
 	GL`GitClose[repo["GitDirectory"]];
-	$GitRepos = Select[$GitRepos, #["GitDirectory"] != repo["GitDirectory"]&];
+	$GitRepos = Select[$GitRepos, Last[#]["GitDirectory"] =!= repo["GitDirectory"]&];
+	(* The memoized ranges hold GitObjects, and so their repos. *)
+	$GitRangeMemoizations = <||>;
+	$GitRangeLengthMemoizations = <||>;
 )
 
 
@@ -445,15 +497,20 @@ GitClose[repo_GitRepo] := (
 
 Options[GitClone] = {"Bare" -> False, "ProgressMonitor" -> None};
 
+(* URIs which libgit2 resolves itself, rather than local paths. These include scp-like SSH addresses,
+   [user@]host:path; a one-letter host would be a Windows drive letter. *)
+remoteURIQ[uri_String] :=
+	MatchQ[URLParse[uri, "Scheme"], "http" | "https" | "ssh" | "git" | "file" | "git+ssh" | "ssh+git"] ||
+	!FileExistsQ[uri] && StringMatchQ[uri, RegularExpression["([^/\\\\@:]+@)?[^/\\\\:]{2,}:.+"]];
+
 GitClone[uri_String, opts:OptionsPattern[]] :=
-	Module[{dirName = Last[StringSplit[uri, "/"|"\\"]]},
+	Module[{dirName = Last[StringSplit[uri, "/"|"\\"|":"]]},
 		dirName = StringReplace[dirName, c__~~".git"~~EndOfString :> c];
 		GitClone[uri, FileNameJoin[{Directory[], dirName}], opts]
 	];
 GitClone[uri_String, localPath_String, OptionsPattern[]] :=
 	Catch[Module[{result, source = uri, dir = ExpandFileName[localPath], dirExistedQ, initrepo},
-		If[Not[MatchQ[URLParse[uri, "Scheme"], "http" | "https" | "ssh" | "file"]] &&
-			Not[StringQ[source = AbsoluteFileName[uri]]],
+		If[!remoteURIQ[uri] && !StringQ[source = AbsoluteFileName[uri]],
 			Message[GitClone::nosrcdir, uri]; Throw[$Failed, GitClone]];
 		dirExistedQ = DirectoryQ[dir];
 		(* GL`GitClone doesn't create the directories with the
@@ -462,12 +519,15 @@ GitClone[uri_String, localPath_String, OptionsPattern[]] :=
 			Message[GitClone::repoexists]; Throw[$Failed, GitClone]];
 		initrepo = GitInit[dir];
 		If[!MatchQ[initrepo, _GitRepo],
-			Message[GitClone::nocreate]; Throw[$Failed, GitClone]];
+			Message[GitClone::nocreate, dir]; Throw[$Failed, GitClone]];
+		(* Close the repo first, so that neither GitOpen nor the library keeps it after it's deleted. *)
+		GitClose[initrepo];
 		DeleteDirectory[FileNameJoin[{dir, ".git"}],DeleteContents->True];
-		result = GL`GitClone[source, dir, $GitCredentialsFile,
+		result = GL`GitClone[source, dir, credentialsFile[],
 			TrueQ @ OptionValue["Bare"],
 			OptionValue["ProgressMonitor"]
 		];
+		If[MatchQ[result, _GitRepo], PrependTo[$GitRepos, AbsoluteFileName[dir] -> result]];
 		(* If the clone failed and the directory didn't exist before, delete it. *)
 		If[result === $Failed && Not[dirExistedQ] && DirectoryQ[dir],
 			DeleteDirectory[dir, DeleteContents -> True]
@@ -480,7 +540,10 @@ Options[GitInit] = {"Bare" -> False, "Description" -> None, "Overwrite" -> False
 
 GitInit[path_String, opts:OptionsPattern[]] := Catch[Module[{result},
 	If[GitRepoQ[path],
-		Message[GitInit::repoexists]; Throw[$Failed, GitInit]];
+		If[!TrueQ[OptionValue["Overwrite"]],
+			Message[GitInit::repoexists]; Throw[$Failed, GitInit]];
+		(* Release the repo which is about to be reinitialized. *)
+		Quiet[GitClose[GitOpen[path]]]];
 	result = GL`GitInit[ExpandFileName[path], OptionValue["WorkingDirectory"],
 		OptionValue["Bare"], OptionValue["Description"], OptionValue["Overwrite"]];
 	If[MatchQ[result, _GitRepo], PrependTo[$GitRepos, AbsoluteFileName[path] -> result]];
@@ -526,13 +589,15 @@ GitCommit[repo_GitRepo, log_String, tree_, parents_List, opts:OptionsPattern[]] 
 		Which[
 			!GitCommitQ[result] || TrueQ[GitProperties[repo, "BareQ"]],
 				0,
-			repo["EmptyQ"],
-				GitCreateBranch[repo, "master", result],
+			(* the first commit on a new branch *)
+			TrueQ[repo["EmptyQ"]] || TrueQ[repo["UnbornHeadQ"]] && parents === {},
+				GitCreateBranch[repo, unbornHeadBranch[repo], result],
 			parents === {},
 				0,
 			indexTree === resolvedTree && isHeadBranch[repo, parents[[1]]],
 				GitMoveBranch[repo["HeadBranch"], result],
-			indexTree === resolvedTree && ToGitObject[repo, parents[[1]]] === ToGitObject[repo, "HEAD"], (* detached *)
+			(* detached, or a commit given by SHA; another branch at HEAD's commit is moved below *)
+			indexTree === resolvedTree && !GitBranchQ[repo, parents[[1]]] && ToGitObject[repo, parents[[1]]] === ToGitObject[repo, "HEAD"],
 				GL`GitSetHead[repo["GitDirectory"], GitSHA[result]],
 			isHeadBranch[repo, parents[[1]]],
 				relocateHeadBranchIfItExists[repo, result, GitCommit],
@@ -578,7 +643,7 @@ GitMerge[repo_GitRepo, source_List, dest:(None|_String):"HEAD", OptionsPattern[]
 						GitProperties[repo, "HeadBranch"],
 						dest];
 		If[realDest =!= None && !GitBranchQ[repo, realDest],
-			Message[GitMerge::nobranch]; Throw[$Failed, GitMerge]];
+			Message[GitMerge::nobranch, realDest]; Throw[$Failed, GitMerge]];
 		
 		commitMessage = OptionValue["CommitMessage"];
 		If[StringQ[commitMessage] && OptionValue["StripCommentLines"],
@@ -595,11 +660,13 @@ GitMerge[repo_GitRepo, source_List, dest:(None|_String):"HEAD", OptionsPattern[]
 			OptionValue["MergeStrategy"]
 		];
 
-		(* Branch management *)
-		(* i.e., create "WOLFRAM_PULL_HEAD" at result, check it out, move realDest, then *)
-		(* set HEAD to realDest and clean up *)
-		If[realDest =!= None,
-			relocateHeadBranchIfItExists[repo, result, GitMerge]];
+		(* Branch management: the library doesn't move realDest. If it's the HEAD branch, check out the result, *)
+		(* move realDest, and set HEAD to realDest. Otherwise, move realDest to the merge (or fast-forward) *)
+		(* commit, which descends from it, and leave the index and working tree alone. *)
+		If[MatchQ[result, _GitObject] && realDest =!= None,
+			If[realDest === GitProperties[repo, "HeadBranch"],
+				relocateHeadBranchIfItExists[repo, result, GitMerge],
+				If[GitMergeBase[repo, oldCommit, result] === oldCommit, GitMoveBranch[realDest, result]]]];
 
 		result],
 	GitMerge];
@@ -615,7 +682,7 @@ GitMerge[repo_GitRepo, source:(_String|_GitObject), dest:(None|_String):"HEAD", 
 Options[GitFetch] = {"Prune" -> Automatic, "DownloadTags" -> Automatic};
 
 GitFetch[repo_GitRepo, remote_String, OptionsPattern[]] :=
-	GL`GitFetch[repo["GitDirectory"], remote, $GitCredentialsFile, TrueQ @ OptionValue["Prune"], OptionValue["DownloadTags"]];
+	GL`GitFetch[repo["GitDirectory"], remote, credentialsFile[], OptionValue["Prune"], OptionValue["DownloadTags"]];
 
 
 Options[GitPull] = Union[Options[GitMerge], Options[GitFetch]];
@@ -625,7 +692,7 @@ GitPull[repo_GitRepo, remote:(_String|None), commit_GitObject, opts:OptionsPatte
 		If[remote =!= None && !GitRemoteQ[repo, remote],
 			Message[GitPull::badremote]; Throw[$Failed, GitPull]];
 		If[!GitCommitQ[commit],
-			Message[GitPull::badcommit]; Throw[$Failed, GitPull]];
+			Message[GitPull::badcommit, commit]; Throw[$Failed, GitPull]];
 		If[TrueQ[GitProperties[repo, "DetachedHeadQ"]],
 			Message[GitPull::detachedhead]; Throw[$Failed, GitPull]];
 
@@ -650,9 +717,10 @@ GitPull[repo_GitRepo, remote:(_String|None), opts:OptionsPattern[]] :=
 		upstreamBranch = Quiet@GitUpstreamBranch[repo, GitProperties[repo, "HeadBranch"]];
 		If[StringQ[upstreamBranch],
 
+			(* An upstream branch in a remote is named remote/branch; a local one isn't fetched. *)
 			If[realRemote === None,
-				realRemote = FileNameSplit[upstreamBranch][[1]];
-				If[!GitRemoteQ[realRemote], realRemote = None]];
+				realRemote = First[StringSplit[upstreamBranch, "/"]];
+				If[!GitRemoteQ[repo, realRemote], realRemote = None]];
 			If[realRemote =!= None,
 				GitFetch[repo, realRemote, Sequence @@ FilterRules[Flatten[{opts}], Options[GitFetch]]]];
 			GitPull[repo, None, ToGitObject[repo, upstreamBranch], opts],
@@ -666,7 +734,7 @@ GitPull[repo_GitRepo, opts:OptionsPattern[]] := GitPull[repo, None, opts];
 Options[GitPush] = {};
 
 GitPush[repo_GitRepo, remote_String, branch_String, OptionsPattern[]] :=
-	GL`GitPush[repo["GitDirectory"], remote, $GitCredentialsFile, branch];
+	GL`GitPush[repo["GitDirectory"], remote, credentialsFile[], branch];
 
 
 (* ::Subsubsection::Closed:: *)
@@ -831,7 +899,7 @@ Options[GitStatus] = {"DetectRenames" -> False, "IncludeIgnored" -> False, "Recu
 
 GitStatus[repo_GitRepo, opts:OptionsPattern[]] := GL`GitStatus[repo["GitDirectory"], OptionValue["DetectRenames"], OptionValue["IncludeIgnored"], OptionValue["RecurseUntrackedDirectories"]];
 
-GitStatus[repo_GitRepo, All, opts:OptionsPattern[]] := GitStatus[repo];
+GitStatus[repo_GitRepo, All, opts:OptionsPattern[]] := GitStatus[repo, opts];
 GitStatus[repo_GitRepo, "Properties", opts:OptionsPattern[]] := Keys[GitStatus[repo, opts]];
 GitStatus[repo_GitRepo, prop: (_String | {___String}), opts:OptionsPattern[]] := Lookup[GitStatus[repo, opts], prop];
 
@@ -843,7 +911,7 @@ GitCheckoutFiles[repo_GitRepo, refName_String, OptionsPattern[]] :=
 	Module[{result},
 		If[!GitCommitQ[repo, refName] && GitCreateTrackingBranch[repo, refName]===$Failed,
 
-			Message[GitCheckoutFiles::refNotFound]; $Failed,
+			Message[GitCheckoutFiles::refNotFound, refName]; $Failed,
 			result = If[refName === "HEAD", ToGitObject[repo, refName], GL`GitSetHead[repo["GitDirectory"], refName]];
 
 			If[result =!= $Failed, GL`GitCheckoutHead[repo["GitDirectory"], OptionValue["CheckoutStrategy"], OptionValue["Notifications"]]];
@@ -953,7 +1021,7 @@ With[{readblob = GL`GitReadBlob[#, blob, Quiet@OptionValue["PathNameHint"]]&},
 					HoldComplete[args___] :> DeleteCases[Map[HoldComplete, Unevaluated[{args}]], _[Null]]]
 			],
 		True,
-			Message[GitReadBlob::badformat]; $Failed
+			Message[GitReadBlob::badformat, format]; $Failed
 	]
 ]]
 
@@ -970,7 +1038,7 @@ With[{writeblob = GL`GitWriteBlob[repo["GitDirectory"], #1, Quiet@OptionValue["P
 		MemberQ[$ExportFormats, format],
 			writeblob["ByteString", ExportString[expr, format, CharacterEncoding->encoding, Sequence@@expOpts]],
 		True,
-			Message[GitWriteBlob::badformat]; $Failed
+			Message[GitWriteBlob::badformat, format]; $Failed
 	]
 ]]
 
@@ -1026,8 +1094,16 @@ $DefaultConflictFunctions = <|
 
 Options[handleConflicts] = {};
 
-showProgress = StashLink`Private`showProgress;
-showProgressQ := TrueQ[StashLink`Private`$bankPrototypeUpdate];
+(* Progress reports for Wolfram's internal StashLink tools. The symbols are looked up by name, so that the
+   StashLink`Private` context isn't created in every session. *)
+showProgress[args___] := Symbol["StashLink`Private`showProgress"][args];
+showProgressQ := NameQ["StashLink`Private`$bankPrototypeUpdate"] && TrueQ[Symbol["StashLink`Private`$bankPrototypeUpdate"]];
+
+extensionKeyQ[filename_String, key_String] :=
+	With[{extension = StringDelete[key, StartOfString ~~ "."]},
+		extension =!= "" && StringFreeQ[extension, "*" | "@" | "/" | "\\"] &&
+		ToLowerCase[FileExtension[filename]] === ToLowerCase[extension]];
+extensionKeyQ[_, _] := False;
 
 handleConflicts[conflict_Association] :=
 Catch[Module[{cf, cflog, ancestorfilename, cfkey, result},
@@ -1042,8 +1118,11 @@ Catch[Module[{cf, cflog, ancestorfilename, cfkey, result},
 		!StringQ[ancestorfilename],
 			Message[handleConflicts::noancfile]; Throw[$Failed, handleConflicts],
 		(* If there's an exact match, use it. *)
-		MemberQ[ancestorfilename, Keys[cf]],
+		MemberQ[Keys[cf], ancestorfilename],
 			cfkey = ancestorfilename,
+		(* If a key is the file's extension, as documented (with or without the period, in any case), use it. *)
+		(cfkey = SelectFirst[Keys[cf], extensionKeyQ[ancestorfilename, #]&, None]) =!= None,
+			Null,
 		(* If there's a string match, use the first one. *)
 		cfkey = SelectFirst[Keys[cf], StringMatchQ[ancestorfilename, #]&, None];
 		cfkey =!= None,

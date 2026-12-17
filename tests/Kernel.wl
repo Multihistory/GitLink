@@ -1,0 +1,577 @@
+(* ::Package:: *)
+
+(* Tests of the Wolfram Language side of GitLink (GitLink/Kernel), mostly regression tests for its fixes. *)
+
+BeginTestSection["Kernel"]
+
+
+Needs["GitLink`"];
+$TestRepos = FileNameJoin[{If[StringQ[$GitLinkTestDirectory], $GitLinkTestDirectory, NotebookDirectory[]], "repos"}];
+$KernelTestDirectory = FileNameJoin[{$TemporaryDirectory, "wolfram-language-kernel-tests"}];
+Quiet[DeleteDirectory[$KernelTestDirectory, DeleteContents->True]];
+CreateDirectory[$KernelTestDirectory];
+
+kernelTestPath[name_String] := FileNameJoin[{$KernelTestDirectory, name}];
+kernelTestClone[name_String, opts___] :=
+	GitClone[FileNameJoin[{$TestRepos, "testrepo", ".gitted"}], kernelTestPath[name], opts];
+(* A clone of the test repo to fetch from. Its tags are deleted, because libgit2's local transport fails to fetch
+   into a repo with a tag which points to a blob, like the test repo's point_to_blob. *)
+kernelTestUpstream[name_String] :=
+	Module[{repo = kernelTestClone[name]}, GitDeleteTag[repo, repo["Tags"]]; repo];
+(* Creates a commit with the given files, without using the index or working tree. *)
+kernelTestCommit[repo_GitRepo, files_Association, parents_List, message_String] :=
+	GitCommit[repo, message,
+		GitWriteTree[KeyValueMap[<|"Object" -> GitWriteBlob[repo, #2], "Name" -> #1, "FileMode" -> "Blob"|>&, files]],
+		parents];
+(* A tree with one more file than the tree of the given commit. *)
+kernelTestTreeWithFile[repo_GitRepo, commit_String, name_String, contents_String] :=
+	GitWriteTree[Append[GitExpandTree[ToGitObject[repo, commit]],
+		<|"Object" -> GitWriteBlob[repo, contents], "Name" -> name, "FileMode" -> "Blob"|>]];
+(* A repo whose branches "ours" and "theirs" change special.txt in conflicting ways. *)
+kernelTestConflictRepo[name_String] :=
+	Module[{repo = GitInit[kernelTestPath[name]], base},
+		base = kernelTestCommit[repo, <|"special.txt" -> "base\n"|>, {}, "base"];
+		GitCreateBranch[repo, "ours", kernelTestCommit[repo, <|"special.txt" -> "ours\n"|>, {base}, "ours"]];
+		GitCreateBranch[repo, "theirs", kernelTestCommit[repo, <|"special.txt" -> "theirs\n"|>, {base}, "theirs"]];
+		repo
+	];
+kernelTestMergedFile[repo_GitRepo, conflictFunctions_] :=
+	Module[{merge = GitMerge[repo, {"ours", "theirs"}, None, "CommitMessage" -> "merge",
+			"ConflictFunctions" -> conflictFunctions]},
+		If[MatchQ[merge, _GitObject], GitReadBlob[GitFileBlob[repo, merge, "special.txt"]], merge]
+	];
+
+
+(* ::Subsection:: *)
+(*Commits*)
+
+
+(* ::Text:: *)
+(*libgit2 creates HEAD from init.defaultBranch, so the first commit must go to the branch HEAD names, rather than to master. Writing HEAD reproduces what GitInit does with init.defaultBranch = main.*)
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["unborn-main"], repo, c1, c2, result},
+		repo = GitInit[dir];
+		Export[FileNameJoin[{dir, ".git", "HEAD"}], "ref: refs/heads/main\n", "String"];
+		Export[FileNameJoin[{dir, "file.txt"}], "1", "Text"];
+		GitAdd[repo, "file.txt"];
+		c1 = GitCommit[repo, "first"];
+		Export[FileNameJoin[{dir, "file.txt"}], "2", "Text"];
+		GitAdd[repo, "file.txt"];
+		c2 = GitCommit[repo, "second"];
+		result = {repo["HeadBranch"], repo["LocalBranches"], ToGitObject[repo, "HEAD"] === c2, c2["Parents"] === {c1}};
+		GitClose[repo];
+		result
+	],
+	{"main", {"main"}, True, True},
+	TestID -> "wolfram-language-first-commit-on-head-branch"
+]
+
+
+(* ::Text:: *)
+(*A commit whose parent is a branch other than HEAD's moves that branch, even if it is at HEAD's commit, rather than detaching HEAD.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["commit-branch-at-head"], master, commit, result},
+		master = ToGitObject[repo, "master"];
+		GitCreateBranch[repo, "wolfram-language-feature"];
+		commit = GitCommit[repo, "on the feature branch", master["Tree"], {"wolfram-language-feature"}];
+		result = {ToGitObject[repo, "wolfram-language-feature"] === commit, commit["Parents"] === {master},
+			repo["HeadBranch"], ToGitObject[repo, "HEAD"] === master};
+		GitClose[repo];
+		result
+	],
+	{True, True, "master", True},
+	TestID -> "wolfram-language-commit-moves-branch-at-head"
+]
+
+
+(* ::Subsection:: *)
+(*Merges*)
+
+
+(* ::Text:: *)
+(*Merging into a branch which is not HEAD moves that branch, and leaves HEAD, its branch and the working tree alone.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["merge-ff-other-branch"], master, merge, result},
+		master = ToGitObject[repo, "master"];
+		GitCreateBranch[repo, "wolfram-language-release", "origin/br2"];
+		merge = GitMerge[repo, "origin/dir", "wolfram-language-release"];
+		result = {merge === ToGitObject[repo, "origin/dir"], ToGitObject[repo, "wolfram-language-release"] === merge,
+			ToGitObject[repo, "master"] === master, repo["HeadBranch"], ToGitObject[repo, "HEAD"] === master,
+			Flatten[Values[GitStatus[repo]]]};
+		GitClose[repo];
+		result
+	],
+	{True, True, True, "master", True, {}},
+	TestID -> "wolfram-language-merge-fast-forward-into-other-branch"
+]
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["merge-other-branch"], master, release, merge, result},
+		master = ToGitObject[repo, "master"];
+		GitCreateBranch[repo, "wolfram-language-release", "origin/br2"];
+		release = ToGitObject[repo, "wolfram-language-release"];
+		merge = GitMerge[repo, "origin/subtrees", "wolfram-language-release", "CommitMessage" -> "merge"];
+		result = {merge["Parents"] === {release, ToGitObject[repo, "origin/subtrees"]}, merge["Message"],
+			ToGitObject[repo, "wolfram-language-release"] === merge, ToGitObject[repo, "master"] === master,
+			repo["HeadBranch"], Flatten[Values[GitStatus[repo]]]};
+		GitClose[repo];
+		result
+	],
+	{True, "merge", True, True, "master", {}},
+	TestID -> "wolfram-language-merge-into-other-branch"
+]
+
+
+(* ::Text:: *)
+(*Merging into the HEAD branch still checks out the result.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["merge-into-head"], feature, merge, result},
+		GitCreateBranch[repo, "wolfram-language-feature"];
+		feature = GitCommit[repo, "feature", kernelTestTreeWithFile[repo, "master", "merged.txt", "merged\n"],
+			{"wolfram-language-feature"}];
+		merge = GitMerge[repo, "wolfram-language-feature"];
+		result = {merge === feature, ToGitObject[repo, "master"] === feature, repo["HeadBranch"],
+			FileExistsQ[kernelTestPath["merge-into-head/merged.txt"]], Flatten[Values[GitStatus[repo]]]};
+		GitClose[repo];
+		result
+	],
+	{True, True, "master", True, {}},
+	TestID -> "wolfram-language-merge-into-head-branch"
+]
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["merge-no-branch"], result},
+		result = GitMerge[repo, "origin/dir", "wolfram-language-nonexistent"];
+		GitClose[repo];
+		result
+	],
+	$Failed,
+	{GitMerge::nobranch},
+	TestID -> "wolfram-language-merge-into-missing-branch"
+]
+
+
+(* ::Text:: *)
+(*A conflict function for the exact file name takes precedence over a pattern which matches it.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestConflictRepo["conflict-exact-name"], result},
+		result = kernelTestMergedFile[repo, <|"*.txt" -> "ChooseOurs", "special.txt" -> "ChooseTheirs"|>];
+		GitClose[repo];
+		result
+	],
+	"theirs\n",
+	TestID -> "wolfram-language-conflict-function-exact-name"
+]
+
+
+(* ::Text:: *)
+(*As documented, a conflict function can be given for a file extension, with or without the period, in any case. A "*" key is the fallback.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestConflictRepo["conflict-extension"], result},
+		result = {
+			kernelTestMergedFile[repo, <|"*" -> "ChooseOurs", ".TXT" -> "ChooseTheirs"|>],
+			kernelTestMergedFile[repo, <|"txt" -> "ChooseTheirs"|>],
+			kernelTestMergedFile[repo, <|"*" -> "ChooseTheirs", "nb" -> "ChooseOurs"|>]};
+		GitClose[repo];
+		result
+	],
+	{"theirs\n", "theirs\n", "theirs\n"},
+	TestID -> "wolfram-language-conflict-function-extension"
+]
+
+
+VerificationTest[
+	Module[{repo = kernelTestConflictRepo["conflict-unresolved"], result},
+		result = GitMerge[repo, {"ours", "theirs"}, None, "CommitMessage" -> "merge"];
+		GitClose[repo];
+		{Head[result], First[result], result["Message"]}
+	],
+	{Failure, "UnresolvedConflicts", "The merge resulted in conflicts which could not be resolved."},
+	{GitLink`Private`handleConflicts::noconfunc},
+	TestID -> "wolfram-language-merge-unresolved-conflicts"
+]
+
+
+(* ::Subsection:: *)
+(*Fetches and pulls*)
+
+
+VerificationTest[
+	Module[{upstream = kernelTestUpstream["pull-upstream"], clone, commit, result},
+		clone = GitClone[kernelTestPath["pull-upstream"], kernelTestPath["pull-clone"]];
+		Export[kernelTestPath["pull-upstream/pulled.txt"], "pulled", "Text"];
+		GitAdd[upstream, "pulled.txt"];
+		commit = GitCommit[upstream, "upstream commit"];
+		result = {GitFetch[clone, "origin"], GitSHA[clone, "origin/master"] === GitSHA[commit],
+			GitSHA[clone, "master"] === GitSHA[commit]};
+		result = Join[result, {GitSHA[GitPull[clone]] === GitSHA[commit], GitSHA[clone, "master"] === GitSHA[commit],
+			FileExistsQ[kernelTestPath["pull-clone/pulled.txt"]], Flatten[Values[GitStatus[clone]]]}];
+		GitClose /@ {upstream, clone};
+		result
+	],
+	{True, True, False, True, True, True, {}},
+	TestID -> "wolfram-language-fetch-and-pull"
+]
+
+
+(* ::Text:: *)
+(*If the upstream branch is a local branch, GitPull merges it without fetching anything.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["pull-local-upstream"], upstream, result},
+		GitCreateBranch[repo, "wolfram-language-upstream"];
+		upstream = GitCommit[repo, "upstream", kernelTestTreeWithFile[repo, "master", "pulled.txt", "pulled\n"],
+			{"wolfram-language-upstream"}];
+		GitSetUpstreamBranch[repo, "master", "wolfram-language-upstream", "Force" -> True];
+		result = {GitPull[repo] === upstream, ToGitObject[repo, "master"] === upstream, repo["HeadBranch"],
+			Flatten[Values[GitStatus[repo]]]};
+		GitClose[repo];
+		result
+	],
+	{True, True, "master", {}},
+	TestID -> "wolfram-language-pull-local-upstream"
+]
+
+
+(* ::Text:: *)
+(*"Prune" is passed on as given, so that the default Automatic can follow the git configuration.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["prune-option"], result},
+		result = Block[{GL`GitFetch = (#4&)},
+			{GitFetch[repo, "origin"], GitFetch[repo, "origin", "Prune" -> True],
+				GitFetch[repo, "origin", "Prune" -> False], GitFetch[repo, "origin", "Prune" -> Automatic]}];
+		GitClose[repo];
+		result
+	],
+	{Automatic, True, False, Automatic},
+	TestID -> "wolfram-language-fetch-prune-option"
+]
+
+
+VerificationTest[
+	Module[{upstream = kernelTestUpstream["prune-upstream"], clone, result},
+		GitCreateBranch[upstream, "wolfram-language-pruned"];
+		clone = GitClone[kernelTestPath["prune-upstream"], kernelTestPath["prune-clone"]];
+		result = {MemberQ[clone["RemoteBranches"], "origin/wolfram-language-pruned"]};
+		GitDeleteBranch[upstream, "wolfram-language-pruned"];
+		result = Join[result,
+			{GitFetch[clone, "origin"], MemberQ[clone["RemoteBranches"], "origin/wolfram-language-pruned"]},
+			{GitFetch[clone, "origin", "Prune" -> True], MemberQ[clone["RemoteBranches"], "origin/wolfram-language-pruned"]}];
+		GitClose /@ {upstream, clone};
+		result
+	],
+	{True, True, True, True, False},
+	TestID -> "wolfram-language-fetch-prune"
+]
+
+
+VerificationTest[
+	Module[{upstream = kernelTestUpstream["prune-config-upstream"], clone, config, result},
+		GitCreateBranch[upstream, "wolfram-language-pruned"];
+		clone = GitClone[kernelTestPath["prune-config-upstream"], kernelTestPath["prune-config-clone"]];
+		config = kernelTestPath["prune-config-clone/.git/config"];
+		Export[config, ReadString[config] <> "[remote \"origin\"]\n\tprune = true\n", "String"];
+		GitDeleteBranch[upstream, "wolfram-language-pruned"];
+		result = {
+			GitFetch[clone, "origin", "Prune" -> False], MemberQ[clone["RemoteBranches"], "origin/wolfram-language-pruned"],
+			GitFetch[clone, "origin"], MemberQ[clone["RemoteBranches"], "origin/wolfram-language-pruned"]};
+		GitClose /@ {upstream, clone};
+		result
+	],
+	{True, True, True, False},
+	TestID -> "wolfram-language-fetch-prune-configured"
+]
+
+
+(* ::Text:: *)
+(*$GitCredentialsFile is public, "~" is expanded, and the variable which was set before it was public still works.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["credentials"], result},
+		result = Block[{GL`GitFetch = (#3&)}, {
+			Context[$GitCredentialsFile],
+			Block[{$GitCredentialsFile = "~/wolfram-language-key"}, GitFetch[repo, "origin"]],
+			Block[{$GitCredentialsFile = Automatic, GitLink`Private`$GitCredentialsFile = "/wolfram-language/legacy-key"},
+				GitFetch[repo, "origin"]],
+			Block[{$GitCredentialsFile = Automatic}, StringStartsQ[GitFetch[repo, "origin"],
+				FileNameJoin[{$HomeDirectory, ".ssh", "id_"}]]]}];
+		GitClose[repo];
+		result
+	],
+	{"GitLink`", ExpandFileName["~/wolfram-language-key"], ExpandFileName["/wolfram-language/legacy-key"], True},
+	TestID -> "wolfram-language-credentials-file"
+]
+
+
+(* ::Text:: *)
+(*A failed GitRange (here, of a commit which hasn't been fetched yet) is not remembered.*)
+
+
+VerificationTest[
+	Module[{upstream = kernelTestUpstream["range-upstream"], clone, commit, result},
+		clone = GitClone[kernelTestPath["range-upstream"], kernelTestPath["range-clone"]];
+		commit = GitCommit[upstream, "upstream commit", ToGitObject[upstream, "master"]["Tree"], {"master"}];
+		commit = GitObject[GitSHA[commit], clone];
+		result = {GitRange[clone, commit]};
+		GitFetch[clone, "origin"];
+		result = Append[result, Length[GitRange[clone, commit]]];
+		GitClose /@ {upstream, clone};
+		result
+	],
+	{$Failed, 9},
+	TestID -> "wolfram-language-range-failure-not-memoized"
+]
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["range-bad-ref"], result},
+		result = GitRange[repo, "master", Except["wolfram-language-nonexistent"]];
+		GitClose[repo];
+		result
+	],
+	$Failed,
+	{GitRange::badcommitish},
+	TestID -> "wolfram-language-range-bad-ref"
+]
+
+
+(* ::Subsection:: *)
+(*Repo management*)
+
+
+VerificationTest[
+	Module[{repo1 = GitInit[kernelTestPath["close-1"]], repo2 = GitInit[kernelTestPath["close-2"]], result},
+		GitClose[repo1];
+		result = {MemberQ[Values[GitRepos[]], repo1], MemberQ[Values[GitRepos[]], repo2]};
+		GitClose[repo2];
+		Append[result, MemberQ[Values[GitRepos[]], repo2]]
+	],
+	{False, True, False},
+	TestID -> "wolfram-language-close-one-repo"
+]
+
+
+VerificationTest[
+	Module[{repo = GitInit[kernelTestPath["open-ab"]], result},
+		CreateDirectory[kernelTestPath["open-a@"]];
+		result = GitOpen[kernelTestPath["open-a@"]];
+		GitClose[repo];
+		result
+	],
+	$Failed,
+	TestID -> "wolfram-language-open-path-with-wildcard-characters"
+]
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["clone-bare"], repo, opened, result},
+		repo = kernelTestClone["clone-bare", "Bare" -> True];
+		opened = GitOpen[dir];
+		result = {repo["BareQ"], opened === repo, DirectoryQ[opened["GitDirectory"]],
+			Count[Keys[GitRepos[]], AbsoluteFileName[dir]]};
+		GitClose[repo];
+		result
+	],
+	{True, True, True, 1},
+	TestID -> "wolfram-language-open-bare-clone"
+]
+
+
+(* ::Text:: *)
+(*scp-like SSH addresses and git:// URLs are passed to libgit2 rather than taken as local paths. GL`GitClone is replaced, so nothing is fetched.*)
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["clone-urls"], result},
+		CreateDirectory[dir];
+		SetDirectory[dir];
+		result = Reap[Block[{GL`GitClone = (Sow[{#1, FileNameTake[#2]}]; $Failed)&}, {
+			GitClone["git@wolfram-language.invalid:org/scp-repo.git"],
+			GitClone["wolfram-language-alias:org/alias-repo.git"],
+			GitClone["git://wolfram-language.invalid/org/git-repo.git"]}]];
+		ResetDirectory[];
+		Append[result, FileNames[All, dir]]
+	],
+	{{$Failed, $Failed, $Failed}, {{
+		{"git@wolfram-language.invalid:org/scp-repo.git", "scp-repo"},
+		{"wolfram-language-alias:org/alias-repo.git", "alias-repo"},
+		{"git://wolfram-language.invalid/org/git-repo.git", "git-repo"}}}, {}},
+	TestID -> "wolfram-language-clone-urls"
+]
+
+
+VerificationTest[
+	GitClone["C:\\wolfram-language-nonexistent\\repo", kernelTestPath["clone-drive-letter"]],
+	$Failed,
+	{AbsoluteFileName::fdnfnd, GitClone::nosrcdir},
+	TestID -> "wolfram-language-clone-drive-letter-is-a-path"
+]
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["init-overwrite"], repo, again, result},
+		repo = GitInit[dir];
+		again = GitInit[dir, "Overwrite" -> True];
+		result = {MatchQ[again, _GitRepo], again === repo, Count[Keys[GitRepos[]], AbsoluteFileName[dir]]};
+		GitClose[again];
+		result
+	],
+	{True, True, 1},
+	TestID -> "wolfram-language-init-overwrite"
+]
+
+
+VerificationTest[
+	Module[{repo = GitInit[kernelTestPath["init-no-overwrite"]], result},
+		result = GitInit[kernelTestPath["init-no-overwrite"]];
+		GitClose[repo];
+		result
+	],
+	$Failed,
+	{GitInit::repoexists},
+	TestID -> "wolfram-language-init-existing-repo"
+]
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["status-all"], repo, result},
+		repo = GitInit[dir];
+		CreateDirectory[FileNameJoin[{dir, "newdir"}]];
+		Export[FileNameJoin[{dir, "newdir", "file.txt"}], "new", "Text"];
+		result = {GitStatus[repo, All]["New"], GitStatus[repo, All, "RecurseUntrackedDirectories" -> True]["New"]};
+		GitClose[repo];
+		result
+	],
+	{{"newdir/"}, {"newdir/file.txt"}},
+	TestID -> "wolfram-language-status-all-options"
+]
+
+
+(* ::Subsection:: *)
+(*Trees, blobs and history*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["cherry-pick"], commit, result},
+		commit = GitCherryPick[repo, "origin/subtrees", "origin/master", "wolfram-language-picked"];
+		result = {ToGitObject[repo, "wolfram-language-picked"] === commit,
+			commit["Parents"] === {ToGitObject[repo, "origin/master"]},
+			commit["Message"] === ToGitObject[repo, "origin/subtrees"]["Message"]};
+		GitClose[repo];
+		result
+	],
+	{True, True, True},
+	TestID -> "wolfram-language-cherry-pick"
+]
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["trees-and-blobs"], master, blob, result},
+		master = ToGitObject[repo, "master"];
+		blob = GitWriteBlob[repo, "hello\n"];
+		result = {GitWriteTree[GitExpandTree[master]] === master["Tree"], GitType[blob], GitSHA[blob],
+			GitReadBlob[blob], GitReadBlob[GitFileBlob[repo, "master", "README"]]};
+		GitClose[repo];
+		result
+	],
+	{True, "Blob", "ce013625030ba8dba906f756967f9e9ca394464a", "hello\n", "hey there\n"},
+	TestID -> "wolfram-language-trees-and-blobs"
+]
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["history"], result},
+		result = {GitMergeBase[repo, "origin/br2", "origin/subtrees"] === ToGitObject[repo, "origin/subtrees~1"],
+			Length[GitRange[repo, "master"]], Length[GitRange[repo, "master", Except["origin/br2"]]]};
+		GitClose[repo];
+		result
+	],
+	{True, 8, 3},
+	TestID -> "wolfram-language-merge-base-and-range"
+]
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["renames"], repo, result},
+		repo = kernelTestClone["renames"];
+		RenameFile[FileNameJoin[{dir, "README"}], FileNameJoin[{dir, "README2"}]];
+		GitAdd[repo, {"README", "README2"}];
+		result = {Length[GitStatus[repo, "DetectRenames" -> True]["IndexRenamed"]],
+			Values[KeyTake[GitStatus[repo], {"IndexNew", "IndexDeleted"}]]};
+		GitClose[repo];
+		result
+	],
+	{1, {{"README2"}, {"README"}}},
+	TestID -> "wolfram-language-status-renames"
+]
+
+
+(* ::Subsection:: *)
+(*Package*)
+
+
+VerificationTest[
+	Select[{
+		InitializeGitLibrary::libnotfound, InitializeGitLibrary::libload, GitClone::nocreate, GitMerge::nobranch,
+		GitMerge::hasconflicts, GitPull::badcommit, GitLink`Private`GitCheckoutFiles::refNotFound,
+		GitLink`Private`handleConflicts::invassoc, GitLink`Private`handleConflicts::gitreadbloberr,
+		GitLink`Private`handleConflicts::importerr, GitLink`Private`handleConflicts::conflict,
+		GitLink`Private`handleConflicts::signednb, GitLink`Private`handleConflicts::nbmergefail,
+		GitLink`Private`conflictHandler::unknownmergetype},
+		!StringQ[#]&],
+	{},
+	TestID -> "wolfram-language-message-texts"
+]
+
+
+VerificationTest[
+	{MemberQ[$ContextPath, "GitLink`Completions`"], Contexts["StashLink`*"]},
+	{False, {}},
+	TestID -> "wolfram-language-package-contexts"
+]
+
+
+(* ::Text:: *)
+(*A library which can't be loaded is reported, and leaves the loaded one in place. $GitLibraryPath is searched first.*)
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["bogus-library"], location = $GitLibraryInformation["Location"], result},
+		CreateDirectory[dir];
+		Export[FileNameJoin[{dir, "gitLink." <> Switch[$OperatingSystem, "Windows", "dll", "MacOSX", "dylib", _, "so"]}],
+			"not a library", "Text"];
+		result = {Block[{$GitLibraryPath = {dir}}, InitializeGitLibrary[]],
+			GitRepoQ[FileNameJoin[{$TestRepos, "testrepo", ".gitted"}]], $GitLibraryInformation["Location"] === location};
+		InitializeGitLibrary[];
+		Join[result, {GitRepoQ[FileNameJoin[{$TestRepos, "testrepo", ".gitted"}]],
+			$GitLibraryInformation["Location"] === location}]
+	],
+	{$Failed, True, True, True, True},
+	{LibraryFunction::libload, InitializeGitLibrary::libload},
+	TestID -> "wolfram-language-library-load-failure"
+]
+
+
+Scan[GitClose, Cases[GitRepos[], (path_String -> repo_GitRepo) /; StringStartsQ[path, $KernelTestDirectory] :> repo]];
+DeleteDirectory[$KernelTestDirectory, DeleteContents->True];
+
+
+EndTestSection[]

@@ -39,3 +39,6 @@ If[$Notebooks && Internal`CachedSystemInformation["FrontEnd", "VersionNumber"] >
 
 End[];
 EndPackage[];
+
+(* The context exports nothing, so it needn't be on the user's $ContextPath. *)
+$ContextPath = DeleteCases[$ContextPath, "GitLink`Completions`"];
