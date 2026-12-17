@@ -20,7 +20,7 @@
 #include "CheckoutManager.h"
 
 
-std::unordered_map<std::string, SharedRepo> ManagedRepoMap;
+std::unordered_map<std::string, SharedRepo>& ManagedRepoMap = *new std::unordered_map<std::string, SharedRepo>();
 
 /* GitLinkRepository records why it couldn't open a repository.  Message::BadRepo means that there is no repository
    there, which is an ordinary answer for the functions that query a path.  Any other reason (e.g. a repository that
