@@ -74,6 +74,7 @@ VerificationTest[
 ]
 
 
+ResetDirectory[];
 GitClose[$Repo];
 DeleteDirectory[$RepoDirectory, DeleteContents->True];
 

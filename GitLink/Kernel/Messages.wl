@@ -54,3 +54,17 @@ General::notowner = "GitLink can't open the repository at \"`1`\" because it is 
 
 (* trees-index-refs *)
 General::barerepo = "The operation cannot be performed on a bare repo.";
+
+(* wolfram-language *)
+GitClone::nocreate = "GitClone could not create the directory `1`.";
+GitMerge::nobranch = "GitMerge failed because there is no local branch named \"`1`\".";
+GitMerge::hasconflicts = "The merge resulted in conflicts which could not be resolved.";
+GitPull::badcommit = "GitPull expected a valid commit, but was given `1`.";
+GitLink`Private`GitCheckoutFiles::refNotFound = "The reference \"`1`\" was not found.";
+GitLink`Private`handleConflicts::invassoc = "A conflict function was given an invalid description of the conflict.";
+GitLink`Private`handleConflicts::gitreadbloberr = "A conflict function could not read the conflicting versions of the file.";
+GitLink`Private`handleConflicts::importerr = "A conflict function could not import the conflicting versions of the file.";
+GitLink`Private`handleConflicts::conflict = "The \"ChooseBothArguments\" conflict function found an argument which was changed differently in both versions.";
+GitLink`Private`handleConflicts::signednb = "Signed notebooks cannot be merged.";
+GitLink`Private`handleConflicts::nbmergefail = "The \"StandardNotebookMerge\" conflict function could not merge the notebooks.";
+GitLink`Private`conflictHandler::unknownmergetype = "\"`1`\" is not a known conflict function.";
