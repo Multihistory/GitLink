@@ -178,8 +178,14 @@ EXTERN_C DLLEXPORT int GitMergeBase(WolframLibraryData libData, MLINK lnk)
 	for (size_t i = 0; i < commits.size(); i++)
 		git_oid_cpy(&oidArray[i], commits[i].oid());
 
+	// A common ancestor of all of the commits. (git_merge_base_many finds one of the first commit and a merge of
+	// the others, as git merge-base A B C does, which needn't be an ancestor of all of them.) For two commits,
+	// they're the same.
 	git_oid result;
-	if (git_merge_base_many(&result, repo.repo(), commits.size(), oidArray.data()) == 0)
+	int err = (commits.size() > 2) ?
+		git_merge_base_octopus(&result, repo.repo(), commits.size(), oidArray.data()) :
+		git_merge_base_many(&result, repo.repo(), commits.size(), oidArray.data());
+	if (err == 0)
 		GitLinkCommit(repo, &result).write(lnk);
 	else
 		MLPutSymbol(lnk, "None");

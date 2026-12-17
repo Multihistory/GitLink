@@ -486,6 +486,36 @@ VerificationTest[
 
 
 (* ::Subsection:: *)
+(*GitMergeBase*)
+
+
+(* With three or more commits, GitMergeBase gives a common ancestor of all of them (git merge-base --octopus). It gave the
+   merge base of the first commit and a merge of the others (git merge-base A B C): b below, which isn't an ancestor of c. *)
+VerificationTest[
+	withRepo[
+		Module[{a, b, c, d, other},
+			a = commit[<|"f" -> "a"|>, {}];
+			b = commit[<|"f" -> "b"|>, {a}];
+			c = commit[<|"f" -> "c"|>, {a}];
+			d = commit[<|"f" -> "d"|>, {b}];
+			other = commit[<|"f" -> "other"|>, {}];
+			{
+				GitMergeBase[$Repo, d, b, c] === a,
+				GitMergeBase[$Repo, d, b] === b,
+				GitMergeBase[d, c] === a,
+				GitMergeBase[$Repo, d, b, d] === b,
+				GitMergeBase[$Repo, d, c, other],
+				GitMergeBase[$Repo, d, other]
+			}
+		], "Bare" -> True]
+	,
+	{True, True, True, True, None, None}
+	,
+	TestID -> "commits-merges-MergeBaseOfThreeCommits"
+]
+
+
+(* ::Subsection:: *)
 (*GitCherryPick*)
 
 
