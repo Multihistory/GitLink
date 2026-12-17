@@ -60,7 +60,7 @@ GitTree::GitTree(const MLExpr& expr)
 	if (e.testSymbol("Automatic") && repo_.isValid())
 	{
 		git_index* index;
-		if (!git_repository_index(&index, repo_.repo()))
+		if (repo_.index(&index) == 0)
 		{
 			if (!git_index_write_tree(&oid_, index))
 				git_tree_lookup(&tree_, repo_.repo(), &oid_);

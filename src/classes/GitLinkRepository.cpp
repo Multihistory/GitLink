@@ -461,7 +461,7 @@ void GitLinkRepository::writeConflictList_(MLHelper& helper) const
 	const git_index_entry* theirs;
 
 	helper.beginList();
-	if (!git_repository_index(&index, repo_))
+	if (this->index(&index) == 0)
 	{
 		git_index_conflict_iterator* it = NULL;
 		git_index_conflict_iterator_new(&it, index);
@@ -560,36 +560,18 @@ void GitLinkRepository::writeTagList_(MLHelper& helper) const
 	helper.endList();
 }
 
-git_tree* GitLinkRepository::copyTree(const MLExpr& expr)
+int GitLinkRepository::index(git_index** index) const
 {
-	git_tree* returnValue = NULL;
-	git_oid treeSha;
-	bool treeShaFilled = false;
-
-	if (expr.testSymbol("None"))
+	*index = NULL;
+	if (!isValid())
+		return GIT_ERROR;
+	int err = git_repository_index(index, repo_);
+	if (err == 0 && (err = git_index_read(*index, false)) != 0)
 	{
-		git_index* index = NULL;
-		if (git_repository_index(&index, repo_) || git_index_write_tree_to(&treeSha, index, repo_))
-			setError(Message::NoIndex);
-		else
-			treeShaFilled = true;
-		if (index)
-			git_index_free(index);
+		git_index_free(*index);
+		*index = NULL;
 	}
-	else if (expr.isString())
-	{
-		if (git_oid_fromstr(&treeSha, expr.asString()))
-			setError(Message::BadSHA);
-		else
-			treeShaFilled = true;
-	}
-
-	if (treeShaFilled)
-	{
-		if (git_object_lookup((git_object**) &returnValue, repo_, &treeSha, GIT_OBJECT_TREE))
-			setError(Message::NoTree);
-	}
-	return returnValue;
+	return err;
 }
 
 git_revwalk* GitLinkRepository::revWalker() const

@@ -57,7 +57,10 @@ public:
 
 	void writeRemotes(MLHelper& helper) const;
 
-	git_tree* copyTree(const MLExpr& expr);
+	/// Gets the repo's index (to be freed with git_index_free), re-read from disk if it has changed there, e.g., by a
+	/// git command: libgit2 keeps the index in memory, and using a stale one would undo the change. Returns 0, or
+	/// a libgit2 error code. (GitLink writes every change it makes to the index, so none are lost.)
+	int index(git_index** index) const;
 
 	git_revwalk* revWalker() const;
 
