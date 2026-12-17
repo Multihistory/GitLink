@@ -52,7 +52,6 @@ void GitLinkCommitRange::writeRange(MLINK link, bool lengthOnly)
 	{
 		int i = 0;
 		git_oid oid;
-		char sha[GIT_OID_HEXSZ + 1];
 
 		if (lengthOnly)
 		{
