@@ -2,11 +2,18 @@
 # Checks a built GitLink library without a Wolfram kernel: it must export the library functions and nothing else,
 # depend only on system libraries (and MathLink), and run on the oldest systems GitLink supports.
 #
-# Usage: scripts/check-library.sh <SystemID>
+# Usage: scripts/check-library.sh <SystemID> [library]
+#
+# The library defaults to the one in GitLink/LibraryResources/<SystemID>. (scripts/test-check-library.sh passes others.)
+#
+# Under pipefail, a command that stops reading its input early (grep -q, head, awk with exit) would make the command
+# before it fail with SIGPIPE, and so the whole pipeline fail even when it matched. So pipes here end in commands
+# that read all their input, such as grep >/dev/null.
 
 set -euo pipefail
 
 systemID="$1"
+libraryArgument="${2:-}"
 repoRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 directory="${repoRoot}/GitLink/LibraryResources/${systemID}"
 
@@ -35,13 +42,13 @@ checkExports() {
   [[ -z "${missing}" ]] || fail "functions not exported: ${missing//$'\n'/ }"
   local unexpected
   unexpected="$(echo "${exports}" | grep -vE '^(Git[A-Za-z]*|ToGitObject|WolframLibrary_[A-Za-z]+)$' || true)"
-  [[ -z "${unexpected}" ]] || fail "unexpected exported symbols: $(echo "${unexpected}" | head -n 20 | tr '\n' ' ')"
+  [[ -z "${unexpected}" ]] || fail "unexpected exported symbols: $(echo "${unexpected}" | sed -n '1,20p' | tr '\n' ' ')"
   echo "Exports $(echo "${exports}" | wc -l | tr -d ' ') functions."
 }
 
 case "${systemID}" in
 MacOSX-ARM64 | MacOSX-x86-64)
-  library="${directory}/gitLink.dylib"
+  library="${libraryArgument:-${directory}/gitLink.dylib}"
   [[ -f "${library}" ]] || fail "${library} not found"
   if [[ "${systemID}" == MacOSX-ARM64 ]]; then arch=arm64; minimum="${macOSMinimum_MacOSX_ARM64}"; else
     arch=x86_64
@@ -49,13 +56,15 @@ MacOSX-ARM64 | MacOSX-x86-64)
   fi
   file "${library}"
   [[ "$(lipo -archs "${library}")" == "${arch}" ]] || fail "architectures are $(lipo -archs "${library}"), not ${arch}"
-  minos="$(otool -l "${library}" | awk '/LC_BUILD_VERSION/ {b = 1} b && $1 == "minos" {print $2; exit}')"
-  [[ -n "${minos}" ]] || minos="$(otool -l "${library}" | awk '/LC_VERSION_MIN_MACOSX/ {b = 1} b && $1 == "version" {print $2; exit}')"
+  minos="$(otool -l "${library}" | awk '/LC_BUILD_VERSION/ {b = 1} b && $1 == "minos" && m == "" {m = $2} END {print m}')"
+  [[ -n "${minos}" ]] ||
+    minos="$(otool -l "${library}" | awk '/LC_VERSION_MIN_MACOSX/ {b = 1} b && $1 == "version" && m == "" {m = $2} END {print m}')"
   echo "Minimum macOS: ${minos}"
   [[ "${minos}" == "${minimum}" ]] || fail "minimum macOS is ${minos}, not ${minimum}"
   # Code built for macOS 10.15 or later probes the stack with ___chkstk_darwin, which older systems don't have, so a
   # dependency built for a newer macOS would keep the library from loading there.
-  if [[ "${systemID}" == MacOSX-x86-64 ]] && nm -m -u "${library}" | grep -v '(weak' | grep -q '___chkstk_darwin'; then
+  if [[ "${systemID}" == MacOSX-x86-64 ]] &&
+    nm -m -u "${library}" | grep -v '(weak' | grep '___chkstk_darwin' >/dev/null; then
     fail "imports ___chkstk_darwin, which macOS ${minimum} doesn't have"
   fi
   otool -L "${library}"
@@ -65,10 +74,12 @@ MacOSX-ARM64 | MacOSX-x86-64)
   checkExports "$(nm -gU "${library}" | awk '{print $3}' | sed 's/^_//')"
   ;;
 Linux-x86-64)
-  library="${directory}/gitLink.so"
+  library="${libraryArgument:-${directory}/gitLink.so}"
   [[ -f "${library}" ]] || fail "${library} not found"
   file "${library}"
   readelf -d "${library}" | grep -E 'NEEDED|SONAME|RPATH|RUNPATH' || true
+  # (Checked before the dependencies, as this is the clearer message when libstdc++ is one of them.)
+  if objdump -T "${library}" | grep -E 'GLIBCXX|CXXABI' >/dev/null; then fail "depends on the shared C++ runtime"; fi
   unexpectedDependencies="$(readelf -d "${library}" | sed -nE 's/.*Shared library: \[(.*)\]/\1/p' |
     grep -vE '^(libc|libm|libdl|libpthread|librt|ld-linux-x86-64)\.so\.[0-9]+$' || true)"
   [[ -z "${unexpectedDependencies}" ]] || fail "unexpected dependencies: ${unexpectedDependencies//$'\n'/ }"
@@ -76,7 +87,6 @@ Linux-x86-64)
   echo "Newest glibc symbol version: ${newestGlibc}"
   [[ "$(printf '%s\n%s\n' "${newestGlibc}" "${maxGlibc}" | sort -V | tail -n 1)" == "${maxGlibc}" ]] ||
     fail "needs glibc ${newestGlibc}, newer than ${maxGlibc}"
-  ! objdump -T "${library}" | grep -qE 'GLIBCXX|CXXABI' || fail "depends on the shared C++ runtime"
   # Undefined symbols must either come from versioned system libraries or be MathLink functions, which the kernel
   # provides when it loads the library.
   unresolved="$(nm -D --undefined-only "${library}" | awk '$1 == "U" && $2 !~ /@/ && $2 !~ /^ML/ {print $2}')"
@@ -85,7 +95,7 @@ Linux-x86-64)
   checkExports "$(nm -D --defined-only "${library}" | awk '$2 == "T" {print $3}')"
   ;;
 Windows-x86-64)
-  library="${directory}/gitLink.dll"
+  library="${libraryArgument:-${directory}/gitLink.dll}"
   [[ -f "${library}" ]] || fail "${library} not found"
   dependencies="$(dumpbin //DEPENDENTS "${library}" | grep -iE '^\s+\S+\.dll$' | tr -d ' \r')"
   echo "Dependencies:"
