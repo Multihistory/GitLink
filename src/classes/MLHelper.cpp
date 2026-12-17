@@ -258,9 +258,10 @@ void MLHelper::putBlobUTF8String(const git_blob* blob)
 void MLHelper::putBlobByteString(const git_blob* blob)
 {
 	MLINK lnk = tmpLinks_.front();
-	// MLPutByteString takes a long, which has 32 bits on Windows: don't truncate a larger blob.
+	// MLPutByteString takes a long, but strings of more than INT_MAX bytes don't work (the kernel runs out of
+	// memory, or MathLink crashes): don't truncate or pass on a larger blob.
 	const git_object_size_t size = git_blob_rawsize(blob);
-	if (size > (git_object_size_t)LONG_MAX)
+	if (size > (git_object_size_t)INT_MAX)
 		MLPutSymbol(lnk, "$Failed");
 	else
 		MLPutByteString(lnk, (const unsigned char*)git_blob_rawcontent(blob), (long)size);
@@ -381,49 +382,41 @@ void MLHelper::putRule(const char* key, const git_oid& value, const GitLinkRepos
 	putGitObject(value, repo);
 }
 
+const char* RepoStateName(int state)
+{
+	switch (state)
+	{
+		case GIT_REPOSITORY_STATE_MERGE:
+			return "Merge";
+		case GIT_REPOSITORY_STATE_REVERT:
+		case GIT_REPOSITORY_STATE_REVERT_SEQUENCE:
+			return "Revert";
+		case GIT_REPOSITORY_STATE_CHERRYPICK:
+		case GIT_REPOSITORY_STATE_CHERRYPICK_SEQUENCE:
+			return "CherryPick";
+		case GIT_REPOSITORY_STATE_BISECT:
+			return "Bisect";
+		case GIT_REPOSITORY_STATE_REBASE:
+			return "Rebase";
+		case GIT_REPOSITORY_STATE_REBASE_INTERACTIVE:
+			return "RebaseInteractive";
+		case GIT_REPOSITORY_STATE_REBASE_MERGE:
+			return "RebaseMerge";
+		case GIT_REPOSITORY_STATE_APPLY_MAILBOX:
+			return "ApplyMailbox";
+		case GIT_REPOSITORY_STATE_APPLY_MAILBOX_OR_REBASE:
+			return "ApplyMailboxOrRebase";
+		default:
+			return "None";
+	}
+}
+
 void MLHelper::putRule(const char* key, git_repository_state_t value)
 {
 	MLINK lnk = tmpLinks_.front();
 	MLPutFunction(lnk, "Rule", 2);
 	MLPutGitString(lnk, key);
-
-	const char* state;
-	switch (value)
-	{
-		case GIT_REPOSITORY_STATE_MERGE:
-			state = "Merge";
-			break;
-		case GIT_REPOSITORY_STATE_REVERT:
-		case GIT_REPOSITORY_STATE_REVERT_SEQUENCE:
-			state = "Revert";
-			break;
-		case GIT_REPOSITORY_STATE_CHERRYPICK:
-		case GIT_REPOSITORY_STATE_CHERRYPICK_SEQUENCE:
-			state = "CherryPick";
-			break;
-		case GIT_REPOSITORY_STATE_BISECT:
-			state = "Bisect";
-			break;
-		case GIT_REPOSITORY_STATE_REBASE:
-			state = "Rebase";
-			break;
-		case GIT_REPOSITORY_STATE_REBASE_INTERACTIVE:
-			state = "RebaseInteractive";
-			break;
-		case GIT_REPOSITORY_STATE_REBASE_MERGE:
-			state = "RebaseMerge";
-			break;
-		case GIT_REPOSITORY_STATE_APPLY_MAILBOX:
-			state = "ApplyMailbox";
-			break;
-		case GIT_REPOSITORY_STATE_APPLY_MAILBOX_OR_REBASE:
-			state = "ApplyMailboxOrRebase";
-			break;
-		default:
-			state = "None";
-			break;
-	}
-	MLPutString(lnk, state);
+	MLPutString(lnk, RepoStateName(value));
 	incrementArgumentCount_();
 }
 
@@ -489,9 +482,11 @@ MLExpr MLToExpr(WolframLibraryData libData, const MLExpr& expr)
 	}
 }
 
-std::string MLToLower(WolframLibraryData libData, const std::string& str)
+bool MLToLower(WolframLibraryData libData, const std::string& str, std::string& lower)
 {
-	std::string result;
+	lower.clear();
+	if (libData->AbortQ())
+		return false;
 
 	MLINK lnk = libData->getMathLink(libData);
 	MLPutFunction(lnk, "EvaluatePacket", 1);
@@ -502,9 +497,21 @@ std::string MLToLower(WolframLibraryData libData, const std::string& str)
 	{
 		switch(MLNextPacket(lnk))
 		{
-			case ILLEGALPKT:	return std::string();
-			case RETURNPKT:		return MLGetCPPString(lnk);
-			default:			MLNewPacket(lnk); continue;
+			case ILLEGALPKT:
+				return false;
+			case RETURNPKT:
+			{
+				// $Aborted (which MLGetUTF8String would read as the string "$Aborted") if the user aborted
+				MLExpr result(lnk);
+				MLNewPacket(lnk);
+				if (!result.isString() || result.asString() == NULL || libData->AbortQ())
+					return false;
+				lower = result.asString();
+				return true;
+			}
+			default:
+				MLNewPacket(lnk);
+				continue;
 		}
 	}
 }

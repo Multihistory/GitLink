@@ -21,6 +21,10 @@
 #include "MLHelper.h"
 #include "RepoStatus.h"
 
+#if MAC || WIN
+static const char noCaseFolding[] = "a file name could not be converted to lower case";
+#endif
+
 CheckoutManager::CheckoutManager(GitLinkRepository& repo)
 	: repo_(repo)
 {
@@ -41,8 +45,14 @@ bool CheckoutManager::initCheckout(WolframLibraryData libData, const char* ref, 
 	GitTree headTree(repo_, "HEAD");
 	RepoStatus status(repo_, false);
 
+	// The checkout is forced, so it must not go ahead unless every changed path has been compared with the status,
+	// e.g., if the user aborts while the file names are compared.
 #if MAC || WIN // case-insensitive file systems
-	status.convertFileNamesToLower(libData);
+	if (!status.convertFileNamesToLower(libData))
+	{
+		setError(Message::CheckoutFailed, noCaseFolding);
+		return false;
+	}
 #endif // MAC || WIN
 
 	if (!headTree.isValid())
@@ -75,7 +85,11 @@ bool CheckoutManager::initCheckout(WolframLibraryData libData, const char* ref, 
 	{
 		std::string decasedfile = file;
 #if MAC || WIN // case-insensitive file systems
-		decasedfile = MLToLower(libData, decasedfile);
+		if (!MLToLower(libData, file, decasedfile))
+		{
+			setError(Message::CheckoutFailed, noCaseFolding);
+			return false;
+		}
 #endif // MAC || WIN
 		if (status.fileChanged(decasedfile))
 		{
@@ -83,6 +97,10 @@ bool CheckoutManager::initCheckout(WolframLibraryData libData, const char* ref, 
 			return false;
 		}
 	}
+
+	// The user aborted, e.g., while the status was computed
+	if (libData->AbortQ())
+		return false;
 
 	return true;
 }
@@ -107,7 +125,7 @@ bool CheckoutManager::doCheckout(const GitTree& refTree)
 		return false;
 	}
 
-	if (!repo_.setHead(ref_.c_str()))
+	if (!repo_.setHead(ref_.c_str(), true))
 	{
 		// e.g., if .git/HEAD.lock exists. Restore the files of HEAD that were checked out above, and report the
 		// failure. With no paths, git_checkout_tree would force the whole working tree back to HEAD, losing any

@@ -20,7 +20,7 @@
 #include "CheckoutManager.h"
 
 
-std::unordered_map<std::string, git_repository *> ManagedRepoMap;
+std::unordered_map<std::string, SharedRepo>& ManagedRepoMap = *new std::unordered_map<std::string, SharedRepo>();
 
 /* GitLinkRepository records why it couldn't open a repository.  Message::BadRepo means that there is no repository
    there, which is an ordinary answer for the functions that query a path.  Any other reason (e.g. a repository that
@@ -163,7 +163,8 @@ EXTERN_C DLLEXPORT int GitClose(WolframLibraryData libData, MLINK lnk)
 
 /* Before caching a newly cloned repository, closes any cached one for the same directory: the WL GitClone runs
    GitInit, which caches the repository it creates, and then deletes its .git directory before cloning into it.
-   (A bare clone goes in the directory itself, so its key lacks the .git of the one GitInit created.) */
+   (A bare clone goes in the directory itself, so its key lacks the .git of the one GitInit created.) A call which
+   is still using the stale repository keeps it until it is done. */
 static void forgetStaleRepos(git_repository* newRepo)
 {
 	std::string key = PathString(git_repository_path(newRepo)).native();
@@ -173,11 +174,8 @@ static void forgetStaleRepos(git_repository* newRepo)
 	for (const std::string& staleKey : { key, key + ".git" + separator })
 	{
 		auto it = ManagedRepoMap.find(staleKey);
-		if (it != ManagedRepoMap.end() && it->second != newRepo)
-		{
-			git_repository_free(it->second);
+		if (it != ManagedRepoMap.end() && it->second.get() != newRepo)
 			ManagedRepoMap.erase(it);
-		}
 	}
 }
 
@@ -264,7 +262,9 @@ EXTERN_C DLLEXPORT int GitInit(WolframLibraryData libData, MLINK lnk)
 	if (bare.testSymbol("True"))
 		options.flags |= GIT_REPOSITORY_INIT_BARE;
 
-	options.mode = GIT_REPOSITORY_INIT_SHARED_GROUP;
+	// Like git init, create the directories with the permissions of the umask. (GIT_REPOSITORY_INIT_SHARED_GROUP
+	// made them group-writable, which let other users of the group add hooks or replace the configuration.)
+	options.mode = GIT_REPOSITORY_INIT_SHARED_UMASK;
 
 	if (description.isString() && !description.testString(""))
 		options.description = description.asString();
@@ -274,6 +274,18 @@ EXTERN_C DLLEXPORT int GitInit(WolframLibraryData libData, MLINK lnk)
 
 	git_error_clear();
 	int err = git_repository_init_ext(&repo, repoPath, &options);
+
+	// GIT_REPOSITORY_INIT_SHARED_GROUP also set receive.denyNonFastforwards, so that git push --force to a GitInit
+	// repo (e.g., a bare one shared as a remote) was refused: keep that.
+	git_config* config = NULL;
+	if (err == 0 && (git_repository_config(&config, repo) != 0 ||
+		git_config_set_bool(config, "receive.denyNonFastforwards", 1) != 0))
+	{
+		git_repository_free(repo);
+		err = -1;
+	}
+	git_config_free(config);
+
 	switch (err)
 	{
 		case 0:
@@ -357,6 +369,8 @@ EXTERN_C DLLEXPORT int GitCheckoutReference(WolframLibraryData libData, MLINK ln
 
 	if (manager.initCheckout(libData, reference, refTree) && manager.doCheckout(refTree))
 		GitLinkCommit(repo, "HEAD").write(lnk);
+	else if (libData->AbortQ())
+		MLPutSymbol(lnk, "$Aborted");
 	else
 	{
 		manager.mlHandleError(libData, "GitCheckoutReference");

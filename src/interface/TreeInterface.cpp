@@ -175,7 +175,7 @@ EXTERN_C DLLEXPORT int GitIndexTree(WolframLibraryData libData, MLINK lnk)
 	// No messages: GitCommit calls this for every commit, also when it doesn't need the tree (and reports its own
 	// errors when it does).
 	git_index* index = NULL;
-	if (repo.isValid() && git_repository_index(&index, repo.repo()) == 0)
+	if (repo.isValid() && repo.index(&index) == 0)
 	{
 		{
 			GitTree indexTree(repo, index);

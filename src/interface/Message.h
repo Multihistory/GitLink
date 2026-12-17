@@ -43,6 +43,7 @@ namespace Message
 	extern const char* BadFormat;
 	extern const char* InvalidArguments;
 	extern const char* BadSignature;
+	extern const char* BlobTooLarge;
 }
 #endif // Message_h_
 

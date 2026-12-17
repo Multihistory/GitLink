@@ -157,7 +157,9 @@ extern const char* MLQualifiedSymbolName(const char* name);
 extern bool MLSymbolNameMatchQ(const char* linkName, const char* name);
 
 extern MLExpr MLToExpr(WolframLibraryData libData, const MLExpr& expr);
-extern std::string MLToLower(WolframLibraryData libData, const std::string& str);
+/// Converts str to lower case the way the kernel's ToLowerCase does. Fails if the kernel doesn't give a string back,
+/// e.g., because the user aborted the evaluation (then every later evaluation gives $Aborted, too).
+extern bool MLToLower(WolframLibraryData libData, const std::string& str, std::string& lower);
 extern std::string MLGetCPPString(MLINK lnk);
 
 inline int MLGetMint(MLINK mlp, mint* mp)
@@ -174,6 +176,9 @@ inline int MLPutMint(MLINK mlp, mint w)
 }
 
 const char* OtypeToString(git_object_t otype);
+
+/// The name of a git_repository_state (as GitProperties gives the "State"), e.g., "Merge" or "None"
+const char* RepoStateName(int state);
 
 /// The message of the last libgit2 error, or fallback if libgit2 didn't set one (call git_error_clear() before the
 /// operation, so that an earlier error isn't taken for its failure)

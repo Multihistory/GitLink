@@ -28,7 +28,8 @@ public:
 	/// at one of its parent directories, or anything in a directory at filePath has changes, or something exists
 	/// at filePath in an untracked directory
 	bool fileChanged(const std::string& filePath);
-	void convertFileNamesToLower(WolframLibraryData libData);
+	/// Fails (leaving the file names partly converted) if a name can't be converted, e.g., if the user aborted.
+	bool convertFileNamesToLower(WolframLibraryData libData);
 	FileNameSet allFileNames();
 
 private:

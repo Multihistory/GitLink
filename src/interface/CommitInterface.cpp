@@ -60,6 +60,19 @@ EXTERN_C DLLEXPORT int GitCommitProperties(WolframLibraryData libData, MLINK lnk
 	return LIBRARY_NO_ERROR;
 }
 
+/// Whether a commit with these parents concludes the merge, cherry-pick or revert in progress, if any, as git
+/// commit does: it's a commit on HEAD (whose first parent is HEAD's commit). Then the files that record the
+/// operation (MERGE_HEAD, CHERRY_PICK_HEAD, MERGE_MSG, ...) are to be removed, so that they don't make a later
+/// commit a merge, or give it the author of the cherry-picked commit. Like git commit, that's done in any state,
+/// e.g., for the SQUASH_MSG of git merge --squash, which leaves the repo in no state.
+static bool concludesOperation(const GitLinkRepository& repo, const GitLinkCommitDeque& parents)
+{
+	git_oid headOid;
+	if (parents.size() == 0 || git_reference_name_to_id(&headOid, repo.repo(), "HEAD") != 0)
+		return false;
+	return git_oid_equal(parents.front().oid(), &headOid);
+}
+
 EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 {
 	long argCount;
@@ -102,12 +115,14 @@ EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 	}
 	else
 	{
-		bool concludesMerge = MergeFactory::addMergeHeads(repo, parents);
+		// before addMergeHeads changes the parents (it can drop HEAD, if it fast-forwards to a merged head)
+		bool concludes = concludesOperation(repo, parents);
+		MergeFactory::addMergeHeads(repo, parents);
 		GitLinkCommit commit(repo, tree, parents, author, committer, message);
 		if (!commit.isValid())
 			commit.mlHandleError(libData, "GitCommit");
-		else if (concludesMerge)
-			git_repository_state_cleanup(repo.repo());
+		else if (concludes)
+			repo.cleanupOperationState();
 		commit.write(lnk);
 	}
 
@@ -154,8 +169,14 @@ EXTERN_C DLLEXPORT int GitMergeBase(WolframLibraryData libData, MLINK lnk)
 	for (size_t i = 0; i < commits.size(); i++)
 		git_oid_cpy(&oidArray[i], commits[i].oid());
 
+	// A common ancestor of all of the commits. (git_merge_base_many finds one of the first commit and a merge of
+	// the others, as git merge-base A B C does, which needn't be an ancestor of all of them.) For two commits,
+	// they're the same.
 	git_oid result;
-	if (git_merge_base_many(&result, repo.repo(), commits.size(), oidArray.data()) == 0)
+	int err = (commits.size() > 2) ?
+		git_merge_base_octopus(&result, repo.repo(), commits.size(), oidArray.data()) :
+		git_merge_base_many(&result, repo.repo(), commits.size(), oidArray.data());
+	if (err == 0)
 		GitLinkCommit(repo, &result).write(lnk);
 	else
 		MLPutSymbol(lnk, "None");

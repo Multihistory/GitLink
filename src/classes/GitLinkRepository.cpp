@@ -27,6 +27,7 @@
 #if WIN
 #include <shlwapi.h>
 #include <codecvt>
+#include <filesystem>
 #endif
 
 // The name of the message General::notowner
@@ -77,11 +78,16 @@ GitLinkRepository::GitLinkRepository(git_repository* repo, WolframLibraryData li
 	, committer_(NULL)
 	, key_(PathString(git_repository_path(repo)).native())
 {
-	// e.g., GitClone first runs GitInit in the directory, then deletes that repo and clones into it
+	// e.g., GitClone first runs GitInit in the directory, then deletes that repo and clones into it. The cache
+	// lets go of the old repo, which is freed once nothing uses it anymore.
 	auto it = ManagedRepoMap.find(key_);
-	if (it != ManagedRepoMap.end() && it->second != repo_)
-		git_repository_free(it->second);
-	ManagedRepoMap[key_] = repo_;
+	if (it != ManagedRepoMap.end() && it->second.get() == repo_)
+		ref_ = it->second;
+	else
+	{
+		ref_ = SharedRepo(repo_, git_repository_free);
+		ManagedRepoMap[key_] = ref_;
+	}
 	if (!isValid())
 		setError(Message::BadRepo);
 }
@@ -89,10 +95,9 @@ GitLinkRepository::GitLinkRepository(git_repository* repo, WolframLibraryData li
 
 GitLinkRepository::~GitLinkRepository()
 {
+	// before ref_ lets go of the repo
 	if (revWalker_)
 		git_revwalk_free(revWalker_);
-	if (key_.empty() && repo_ != NULL)
-		git_repository_free(repo_);
 	delete committer_;
 }
 
@@ -121,7 +126,7 @@ void GitLinkRepository::openCachedRepo_()
 	auto it = ManagedRepoMap.find(key_);
 	int err = 0;
 	if (it != ManagedRepoMap.end())
-		repo_ = it->second;
+		ref_ = it->second;
 	else if ((err = git_repository_open(&repo_, key_.c_str())) == 0)
 	{
 		key_ = PathString(git_repository_path(repo_)).native();
@@ -129,10 +134,13 @@ void GitLinkRepository::openCachedRepo_()
 		if (it != ManagedRepoMap.end())
 		{
 			git_repository_free(repo_);
-			repo_ = ManagedRepoMap[key_];
+			ref_ = it->second;
 		}
 		else
-			ManagedRepoMap[key_] = repo_;
+		{
+			ref_ = SharedRepo(repo_, git_repository_free);
+			ManagedRepoMap[key_] = ref_;
+		}
 	}
 	else
 	{
@@ -140,9 +148,9 @@ void GitLinkRepository::openCachedRepo_()
 		if (err == GIT_EOWNER)
 			setError(NotOwnerMessage, key_.c_str());
 		git_repository_free(repo_);
-		repo_ = NULL;
 		key_ = std::string();
-	}			
+	}
+	repo_ = ref_.get();
 }
 
 bool GitLinkRepository::fetch(WolframLibraryData libData, const char* remoteName, const char* privateKeyFile, const MLExpr& prune, const MLExpr& downloadTags)
@@ -276,7 +284,82 @@ bool GitLinkRepository::push(WolframLibraryData libData, const char* remoteName,
 	return (errorCode() == NULL);
 }
 
-bool GitLinkRepository::setHead(const char* refName)
+namespace
+{
+	/// Where HEAD points: the commit (unless HEAD is unborn), and the branch (unless HEAD is detached)
+	struct HeadPosition
+	{
+		bool hasCommit = false;
+		git_oid commit;
+		std::string branch;
+
+		explicit HeadPosition(git_repository* repo)
+		{
+			git_reference* head = NULL;
+			if (git_reference_lookup(&head, repo, "HEAD") == 0)
+			{
+				if (git_reference_type(head) == GIT_REFERENCE_SYMBOLIC && git_reference_symbolic_target(head) != NULL)
+					branch = git_reference_symbolic_target(head);
+				git_reference_free(head);
+			}
+			hasCommit = (git_reference_name_to_id(&commit, repo, "HEAD") == 0);
+			git_error_clear();
+		}
+
+		bool sameCommit(const HeadPosition& other) const
+		{
+			return hasCommit == other.hasCommit && (!hasCommit || git_oid_equal(&commit, &other.commit));
+		}
+
+		/// Whether moving HEAD from here to other ends a merge (or the like) in progress.
+		///
+		/// A checkout (GitCheckoutReference) ends it, as git checkout does, unless HEAD stays at the same commit,
+		/// detached or on the same branch: GitMerge and GitCommit detach HEAD at the commit of its branch, to move
+		/// the branch, and GitMerge with "AllowCommit" -> False does that after it has started a merge.
+		///
+		/// Moving HEAD alone (GitSetHead) ends it when HEAD moves to another commit, or from one branch to another:
+		/// GitMerge and GitCommit move HEAD back from the detached commit to the branch with it.
+		bool endsOperation(const HeadPosition& other, bool checkout) const
+		{
+			if (!sameCommit(other))
+				return true;
+			if (checkout)
+				return !other.branch.empty() && branch != other.branch;
+			return !branch.empty() && !other.branch.empty() && branch != other.branch;
+		}
+	};
+}
+
+bool GitLinkRepository::operationInProgress() const
+{
+	if (!isValid())
+		return false;
+	int state = git_repository_state(repo_);
+	return state != GIT_REPOSITORY_STATE_NONE && state != GIT_REPOSITORY_STATE_BISECT;
+}
+
+void GitLinkRepository::cleanupOperationState() const
+{
+	// what git's remove_branch_state removes (except that git also removes sequencer/ after the last commit of a
+	// sequence)
+	static const char* stateFiles[] = { "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "MERGE_RR", "AUTO_MERGE",
+		"SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD" };
+
+	if (!isValid())
+		return;
+	for (const char* name : stateFiles)
+	{
+		std::string path = std::string(git_repository_path(repo_)) + name;
+#if WIN
+		// the path is UTF-8, which remove doesn't take on Windows
+		_wremove(std::filesystem::u8path(path).c_str());
+#else
+		remove(path.c_str());
+#endif
+	}
+}
+
+bool GitLinkRepository::setHead(const char* refName, bool checkout)
 {
 	git_reference* reference = NULL;
 	if (!isValid())
@@ -288,6 +371,7 @@ bool GitLinkRepository::setHead(const char* refName)
 	}
 	clearError();
 	git_error_clear();
+	const HeadPosition oldHead(repo_);
 	if (git_reference_dwim(&reference, repo_, refName))
 	{
 		GitLinkCommit commit(*this, refName);
@@ -305,6 +389,11 @@ bool GitLinkRepository::setHead(const char* refName)
 
 	if (reference != NULL)
 		git_reference_free(reference);
+
+	// A merge (or the like) left in progress would otherwise be concluded by the next commit on the new branch,
+	// which would get the merged heads as parents.
+	if (errorCode() == NULL && oldHead.endsOperation(HeadPosition(repo_), checkout))
+		cleanupOperationState();
 	return errorCode() == NULL;
 }
 
@@ -454,7 +543,7 @@ void GitLinkRepository::writeConflictList_(MLHelper& helper) const
 	const git_index_entry* theirs;
 
 	helper.beginList();
-	if (!git_repository_index(&index, repo_))
+	if (this->index(&index) == 0)
 	{
 		git_index_conflict_iterator* it = NULL;
 		git_index_conflict_iterator_new(&it, index);
@@ -553,36 +642,18 @@ void GitLinkRepository::writeTagList_(MLHelper& helper) const
 	helper.endList();
 }
 
-git_tree* GitLinkRepository::copyTree(const MLExpr& expr)
+int GitLinkRepository::index(git_index** index) const
 {
-	git_tree* returnValue = NULL;
-	git_oid treeSha;
-	bool treeShaFilled = false;
-
-	if (expr.testSymbol("None"))
+	*index = NULL;
+	if (!isValid())
+		return GIT_ERROR;
+	int err = git_repository_index(index, repo_);
+	if (err == 0 && (err = git_index_read(*index, false)) != 0)
 	{
-		git_index* index = NULL;
-		if (git_repository_index(&index, repo_) || git_index_write_tree_to(&treeSha, index, repo_))
-			setError(Message::NoIndex);
-		else
-			treeShaFilled = true;
-		if (index)
-			git_index_free(index);
+		git_index_free(*index);
+		*index = NULL;
 	}
-	else if (expr.isString())
-	{
-		if (git_oid_fromstr(&treeSha, expr.asString()))
-			setError(Message::BadSHA);
-		else
-			treeShaFilled = true;
-	}
-
-	if (treeShaFilled)
-	{
-		if (git_object_lookup((git_object**) &returnValue, repo_, &treeSha, GIT_OBJECT_TREE))
-			setError(Message::NoTree);
-	}
-	return returnValue;
+	return err;
 }
 
 git_revwalk* GitLinkRepository::revWalker() const

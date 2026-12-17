@@ -52,7 +52,7 @@ EXTERN_C DLLEXPORT int GitAddRemovePath(WolframLibraryData libData, MLINK lnk)
 		// Without a HEAD tree, a reset removes the files from the index, which is only right if HEAD is unborn.
 		else if (isReset && !tree.isValid() && git_repository_head_unborn(repo.repo()) != 1)
 			tree.mlHandleError(libData, command);
-		else if (git_repository_index(&index, repo.repo()) != 0)
+		else if (repo.index(&index) != 0)
 			MLHandleError(libData, command, Message::NoIndex);
 		else
 		{
