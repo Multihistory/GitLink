@@ -38,7 +38,6 @@ EXTERN_C DLLEXPORT int GitReadBlob(WolframLibraryData libData, MLINK lnk)
 
 EXTERN_C DLLEXPORT int GitWriteBlob(WolframLibraryData libData, MLINK lnk)
 {
-	bool success = false;
 	long argCount;
 	MLCheckFunction(lnk, "List", &argCount);
 	GitLinkRepository repo(lnk);
