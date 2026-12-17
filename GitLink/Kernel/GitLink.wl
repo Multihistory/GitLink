@@ -774,11 +774,14 @@ GitPush[repo_GitRepo, remote_String, branch_String, OptionsPattern[]] :=
    resolved (e.g. /private/tmp/repo for /tmp/repo on macOS), so if the path isn't in it as given, compare the paths
    with symbolic links resolved too: those in its directory, and then, for a directory, all of them (a symbolic link
    to the working directory). An absolute path outside the working directory can't match anything, which head
-   (GitAdd or GitReset) says. *)
+   (GitAdd or GitReset) says. A path which can't be expanded is left alone too, so that the library always gets a
+   string. *)
 repoRelativePath[repo_GitRepo, path_String, head_Symbol] :=
-	Module[{workingDirectory = repo["WorkingDirectory"], resolvedWorkingDirectory, relative},
+	Module[{workingDirectory = repo["WorkingDirectory"], expanded, resolvedWorkingDirectory, relative},
 		If[!StringQ[workingDirectory] || !absolutePathQ[path], Return[path]];
-		relative = pathRelativeToDirectory[ExpandFileName[path], ExpandFileName[workingDirectory]];
+		expanded = Quiet[ExpandFileName[path]];
+		If[!StringQ[expanded], Return[path]];
+		relative = pathRelativeToDirectory[expanded, ExpandFileName[workingDirectory]];
 		If[relative === None,
 			resolvedWorkingDirectory = Replace[Quiet[AbsoluteFileName[workingDirectory]],
 				Except[_String] :> ExpandFileName[workingDirectory]];
@@ -817,7 +820,10 @@ resolveDirectoryLinks[path_String] :=
 		If[StringQ[resolved], FileNameJoin[Join[{resolved}, rest, {FileNameTake[expanded]}]], expanded]
 	];
 
-absolutePathQ[path_String] := StringMatchQ[path, ("/" | "~" | "\\\\" | (LetterCharacter ~~ ":" ~~ ("\\" | "/"))) ~~ ___];
+(* Only "~" by itself or before a separator is the home directory. git never expands "~name", so a path such as
+   "~$report.docx" (the lock file of an open Office document) is a file in the repo, like other relative paths. *)
+absolutePathQ[path_String] :=
+	StringMatchQ[path, ("/" | ("~" ~~ ("/" | "\\" | EndOfString)) | "\\\\" | (LetterCharacter ~~ ":" ~~ ("\\" | "/"))) ~~ ___];
 
 
 Options[GitAdd] = {"Force"->False};

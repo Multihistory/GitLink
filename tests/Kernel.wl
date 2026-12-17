@@ -740,6 +740,29 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*Only "~" by itself or before a separator is the home directory: git never expands "~name". So a relative path which starts with "~", such as "~$x.docx" (the lock file of an open Office document, which GitStatus lists), or "~root" (although root is a user), is a file in the repo. GitAdd and GitReset used to take it for an absolute path, and crashed the kernel when ExpandFileName couldn't expand it.*)
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["tilde-paths"], repo, result},
+		repo = GitInit[dir];
+		Export[FileNameJoin[{dir, #}], #, "Text"]& /@ {"~$x.docx", "~root", "x.docx"};
+		result = {
+			GitAdd[repo, "~$x.docx"], GitStatus[repo]["IndexNew"],
+			GitReset[repo, "~$x.docx"], GitStatus[repo]["IndexNew"],
+			GitAdd[repo, "~root"], GitStatus[repo]["IndexNew"],
+			Sort[GitAdd[repo, GitStatus[repo]["New"]]], Sort[GitStatus[repo]["IndexNew"]]};
+		GitClose[repo];
+		result
+	],
+	{{"~$x.docx"}, {"~$x.docx"}, {"~$x.docx"}, {}, {"~root"}, {"~root"}, Sort[{"x.docx", "~$x.docx"}],
+		Sort[{"x.docx", "~$x.docx", "~root"}]},
+	{},
+	TestID -> "wolfram-language-add-reset-tilde-paths"
+]
+
+
 (* ::Subsection:: *)
 (*Trees, blobs and history*)
 
