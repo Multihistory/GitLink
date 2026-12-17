@@ -125,6 +125,11 @@ jobs:
       - name: Check library
         run: scripts/check-library.sh "${{ matrix.system-id }}"
 
+      # Makes sure check-library.sh still rejects deliberately bad libraries (it has the checks that can be tested so).
+      - name: Test check-library.sh
+        if: matrix.system-id == 'MacOSX-x86-64' || matrix.system-id == 'Linux-x86-64'
+        run: scripts/test-check-library.sh "${{ matrix.system-id }}"
+
       - uses: actions/upload-artifact@v7
         with:
           name: LibraryResources-${{ matrix.system-id }}
