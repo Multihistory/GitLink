@@ -262,7 +262,9 @@ EXTERN_C DLLEXPORT int GitInit(WolframLibraryData libData, MLINK lnk)
 	if (bare.testSymbol("True"))
 		options.flags |= GIT_REPOSITORY_INIT_BARE;
 
-	options.mode = GIT_REPOSITORY_INIT_SHARED_GROUP;
+	// Like git init, create the directories with the permissions of the umask. (GIT_REPOSITORY_INIT_SHARED_GROUP
+	// made them group-writable, which let other users of the group add hooks or replace the configuration.)
+	options.mode = GIT_REPOSITORY_INIT_SHARED_UMASK;
 
 	if (description.isString() && !description.testString(""))
 		options.description = description.asString();

@@ -4,7 +4,7 @@ BeginTestSection["Index"]
 
 
 (* ::Text:: *)
-(*The index, as git commands outside GitLink change it.*)
+(*The index, as git commands outside GitLink change it, and the files GitInit creates.*)
 (*Each test makes its own repos under $IndexTestRoot.*)
 
 
@@ -133,6 +133,35 @@ VerificationTest[
 	{{"b.txt"}, {{"a.txt"}, {"b.txt"}}, {"b.txt"}, {{"a.txt", "b.txt"}, {}}}
 	,
 	TestID->"index-add-reset-index-changed-on-disk"
+]
+
+
+(* ::Subsection:: *)
+(*Files in the git directory*)
+
+
+(* ::Text:: *)
+(*GitInit creates the git directory with the permissions of the umask, as git init does, not as a repo shared with the group (core.sharedRepository = group), whose directories were group-writable, so that other users of the group could add hooks or replace the configuration.*)
+
+
+(* whether the group and others can write to a directory, and whether it has the setgid bit, from the permissions which
+   ls shows, e.g., drwxr-xr-x *)
+sharing[path_String] := StringTake[StringTake[RunProcess[{"ls", "-ld", path}, "StandardOutput"], 10], {{6}, {7}, {9}}];
+
+VerificationTest[
+	repo = newRepo["init-permissions"];
+	bareRepo = newRepo["init-permissions-bare", "Bare" -> True];
+	reference = CreateDirectory[FileNameJoin[{$IndexTestRoot, "init-permissions-reference"}]];
+	{
+		StringContainsQ[Import[gitFile[#, "config"], "Text"], "sharedrepository", IgnoreCase -> True]& /@ {repo, bareRepo},
+		If[$OperatingSystem === "Windows",
+			True,
+			sharing /@ {repo["GitDirectory"], gitFile[repo, "hooks"], bareRepo["GitDirectory"]} === ConstantArray[sharing[reference], 3]]
+	}
+	,
+	{{False, False}, True}
+	,
+	TestID->"index-init-permissions"
 ]
 
 
