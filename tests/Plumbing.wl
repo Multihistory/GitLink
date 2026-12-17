@@ -292,6 +292,26 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*A commit's signature, given back as the signature of a new commit, keeps its time and time zone exactly, even when the machine's time zone (here Asia/Tokyo, +9) is not the signature's (-7). The TZ environment variable is restored afterwards.*)
+
+
+VerificationTest[
+	Module[{dir = plumbingRepoCopy["plumbingSignatureRoundTripRepo"], tz = Environment["TZ"], repo, commit, author, result},
+		SetEnvironment["TZ" -> "Asia/Tokyo"];
+		repo = GitOpen[dir];
+		commit = ToGitObject[repo, "HEAD"];
+		author = GitProperties[commit]["Author"];
+		result = GitCommit[repo, "plumbing", GitProperties[commit]["Tree"], {commit}, "AuthorSignature" -> author];
+		SetEnvironment["TZ" -> If[StringQ[tz], tz, None]];
+		GitClose[repo];
+		{UnixTime[result["Author"]["TimeStamp"]], result["Author"] === author, Environment["TZ"] === tz}
+	],
+	{1342477396, True, True},
+	TestID -> "Plumbing-SignatureRoundTrip"
+]
+
+
 Quiet[DeleteDirectory[$PlumbingDirectory, DeleteContents -> True]];
 
 

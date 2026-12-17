@@ -319,6 +319,33 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*The test repo has a tag which points to a blob, point_to_blob, and so does a clone of it. libgit2 1.9.8's local transport failed to fetch into such a repo with "object is not a committish"; the build patches it. Here a branch behind origin/master is pulled, which fetches from the test repo itself.*)
+
+
+VerificationTest[
+	Module[{dir = FileNameJoin[{$remoteTestDir, "remoteTagToBlob"}], repo, result},
+		repo = GitClone[FileNameJoin[{$TestRepos, "testrepo", ".gitted"}], dir];
+		GitCreateBranch[repo, "remotebehind", ToGitObject[repo, "origin/master~2"]];
+		GitCheckoutReference[repo, "remotebehind"];
+		GitSetUpstreamBranch[repo, "remotebehind", "origin/master"];
+		result = {
+			GitType[ToGitObject[repo, "point_to_blob"]],
+			remoteMessages[GitFetch[repo, "origin"]],
+			remoteMessages[GitFetch[repo, "origin", "DownloadTags" -> All]],
+			remoteMessages[GitPull[repo] === ToGitObject[repo, "origin/master"]],
+			ToGitObject[repo, "remotebehind"] === ToGitObject[repo, "origin/master"],
+			GitProperties[repo, "HeadBranch"],
+			Union @@ Values[GitStatus[repo]]
+		};
+		GitClose[repo];
+		result
+	],
+	{"Blob", {True, {}}, {True, {}}, {True, {}}, True, "remotebehind", {}},
+	TestID -> "remote-fetch-and-pull-with-tag-to-blob"
+]
+
+
 GitClose /@ {$remoteSeed, $remoteBare, $remoteWork};
 Quiet[DeleteDirectory[$remoteTestDir, DeleteContents -> True]];
 

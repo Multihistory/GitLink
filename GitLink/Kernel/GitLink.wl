@@ -242,6 +242,20 @@ relocateHeadBranchIfItExists[repo_GitRepo, result_GitObject, throwTag_] :=
 	];
 
 
+(* The library takes the time zone of a signature's "TimeStamp" from the DateObject, and can only use a numeric one.
+   A named time zone (e.g. "Asia/Kolkata", or $TimeZone when it is one) is replaced by the offset which it has at
+   that instant, so that the time stays the same. Anything else is left for the library to check. *)
+numericTimeZone[date:DateObject[dateList_List, granularity_, calendar_, _String | _Entity]] :=
+	Replace[
+		Quiet[(UnixTime[DateObject[dateList, granularity, calendar, 0]] - UnixTime[date]) / 3600.],
+		{offset_Real :> DateObject[dateList, granularity, calendar, offset], _ :> date}];
+numericTimeZone[date_] := date;
+
+signatureWithNumericTimeZone[signature_Association /; KeyExistsQ[signature, "TimeStamp"]] :=
+	Append[signature, "TimeStamp" -> numericTimeZone[signature["TimeStamp"]]];
+signatureWithNumericTimeZone[signature_] := signature;
+
+
 (*
 Utility for stripping lines which start with '#'. Note that this will leave a
 blank line as the last line in the result if the last line in the input string
@@ -267,7 +281,8 @@ GL`GitLibraryInformation[]]
 (*Q functions*)
 
 
-GitRepoQ[path_] := With[{abspath = Quiet@AbsoluteFileName[path]}, StringQ[abspath] && TrueQ[GL`GitRepoQ[abspath]]];
+(* A predicate, so it doesn't say why a path isn't a repo it can open (e.g. GitRepoQ::notowner). GitOpen does. *)
+GitRepoQ[path_] := With[{abspath = Quiet@AbsoluteFileName[path]}, StringQ[abspath] && TrueQ[Quiet[GL`GitRepoQ[abspath]]]];
 
 
 GitRemoteQ[repo_GitRepo, remote_] := StringQ[remote] && TrueQ[GL`GitRemoteQ[repo["GitDirectory"], remote]];
@@ -378,6 +393,7 @@ GitAheadBehind[repo_GitRepo, local_GitObject, remote_String] :=
 GitSignature[] := GL`GitSignature[];
 GitSignature[repo_GitRepo] := GL`GitSignature[repo["GitDirectory"]];
 GitSignature[repo_GitRepo, ref_String] := GL`GitSignature[repo["GitDirectory"], ref];
+GitSignature[repo_GitRepo, ref_String, role:("Author" | "Committer")] := GL`GitSignature[repo["GitDirectory"], ref, role];
 
 
 GitType[GitObject[sha_String, repo_GitRepo]] := GL`GitType[repo["GitDirectory"], sha];
@@ -473,11 +489,13 @@ GitOpen[path_String]:=
 		repos = If[StringQ[abspath], Select[$GitRepos, samePathQ[First[#], abspath]&], {}];
 		Which[
 			MatchQ[repos, {(_ -> _GitRepo)..}], repos[[1,2]],
-			StringQ[abspath] && GitRepoQ[abspath],
-				repo = GL`GitOpen[abspath];
+			!StringQ[abspath], $Failed,
+			(* The library says why it can't open a repo (e.g. GitOpen::notowner), but a path which isn't a repo
+			   just gives $Failed. *)
+			True,
+				repo = Quiet[GL`GitOpen[abspath], GitOpen::badrepo];
 				If[MatchQ[repo, _GitRepo], PrependTo[$GitRepos, abspath -> repo], repo = $Failed];
-				repo,
-			True, $Failed]
+				repo]
 	];
 
 
@@ -583,7 +601,8 @@ GitCommit[repo_GitRepo, log_String, tree_, parents_List, opts:OptionsPattern[]] 
 		
 		(* create the commit *)
 		result = GL`GitCommit[repo["GitDirectory"], commitMessage, resolvedTree, resolvedParents,
-			OptionValue["AuthorSignature"], OptionValue["CommitterSignature"]];
+			signatureWithNumericTimeZone[OptionValue["AuthorSignature"]],
+			signatureWithNumericTimeZone[OptionValue["CommitterSignature"]]];
 
 		(* resolve what to do about HEAD *)
 		Which[
@@ -864,7 +883,8 @@ Options[GitCreateTag] = {"Force"->False, "Signature"->Automatic};
 
 (* returns True/False *)
 GitCreateTag[repo_GitRepo, tag_String, commit:(_String|_GitObject):"HEAD", message:(None|_String):None, OptionsPattern[]] :=
-	GL`GitCreateTag[repo["GitDirectory"], tag, commit, message, TrueQ[OptionValue["Force"]], OptionValue["Signature"]];
+	GL`GitCreateTag[repo["GitDirectory"], tag, commit, message, TrueQ[OptionValue["Force"]],
+		signatureWithNumericTimeZone[OptionValue["Signature"]]];
 
 
 Options[GitDeleteTag] = {};
@@ -1001,8 +1021,9 @@ Options[GitReadBlob] = {CharacterEncoding->"UTF8", "PathNameHint"->None};
 
 (* returns a list of GitObjects *)
 GitReadBlob[blob_GitObject, format_:"String", o:OptionsPattern[]] :=
-Module[{encoding=Quiet@OptionValue[CharacterEncoding], impOpts = FilterRules[{o}, Except[First /@ Options[GitReadBlob]]]},
-With[{readblob = GL`GitReadBlob[#, blob, Quiet@OptionValue["PathNameHint"]]&},
+Catch[Module[{encoding=Quiet@OptionValue[CharacterEncoding], impOpts = FilterRules[{o}, Except[First /@ Options[GitReadBlob]]]},
+(* If the library can't read the blob, it says why and gives $Failed, which is not to be decoded or imported. *)
+With[{readblob = Replace[GL`GitReadBlob[#, blob, Quiet@OptionValue["PathNameHint"]], Except[_String] :> Throw[$Failed, GitReadBlob]]&},
 	Which[
 		format === "String" && encoding === "UTF8",
 			Module[{data=readblob["ByteString"]},
@@ -1022,7 +1043,7 @@ With[{readblob = GL`GitReadBlob[#, blob, Quiet@OptionValue["PathNameHint"]]&},
 		True,
 			Message[GitReadBlob::badformat, format]; $Failed
 	]
-]]
+]], GitReadBlob]
 
 
 Options[GitWriteBlob] = {CharacterEncoding->"UTF8", "PathNameHint"->None};

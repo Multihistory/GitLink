@@ -30,9 +30,21 @@ fail[message_] := (Print["ERROR: ", message]; Exit[1]);
    change the results. libgit2 reads these variables when the library is loaded. It doesn't honour
    GIT_CONFIG_NOSYSTEM here, so the settings a system configuration may change are set explicitly. *)
 $testHome = CreateDirectory[];
+(* CI runs the tests as root in a container, on a checkout which another user may own, and libgit2 refuses to open a
+   repo of another user (GIT_EOWNER) unless git's safe.directory setting lists it. List the directories the tests
+   open from the checkout, rather than "*", so that the tests can check that other repos are still refused. libgit2
+   compares a listed directory to the working directory of a repo (the git directory of a bare one) exactly, with
+   symbolic links resolved and with "/" as the separator. *)
+$safeDirectories = AbsoluteFileName /@ {
+  $repoRoot,
+  FileNameJoin[{$repoRoot, "tests", "repos", "testrepo"}],
+  FileNameJoin[{$repoRoot, "tests", "repos", "testrepo", ".gitted"}]};
+If[$OperatingSystem === "Windows", $safeDirectories = StringReplace[$safeDirectories, "\\" -> "/"]];
+gitConfigString[s_String] := "\"" <> StringReplace[s, {"\\" -> "\\\\", "\"" -> "\\\""}] <> "\"";
 Export[FileNameJoin[{$testHome, ".gitconfig"}],
   "[user]\n\tname = GitLink Tests\n\temail = gitlink-tests@example.com\n" <>
-  "[init]\n\tdefaultBranch = master\n[core]\n\tautocrlf = false\n", "Text"];
+  "[init]\n\tdefaultBranch = master\n[core]\n\tautocrlf = false\n" <>
+  "[safe]\n" <> StringJoin[("\tdirectory = " <> gitConfigString[#] <> "\n")& /@ $safeDirectories], "Text"];
 SetEnvironment[{
   "HOME" -> $testHome,
   "XDG_CONFIG_HOME" -> FileNameJoin[{$testHome, ".config"}],

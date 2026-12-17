@@ -14,12 +14,6 @@ CreateDirectory[$KernelTestDirectory];
 kernelTestPath[name_String] := FileNameJoin[{$KernelTestDirectory, name}];
 kernelTestClone[name_String, opts___] :=
 	GitClone[FileNameJoin[{$TestRepos, "testrepo", ".gitted"}], kernelTestPath[name], opts];
-(* A clone of the test repo to fetch from. Its tags are deleted, because of a bug in libgit2 1.9.8's local transport:
-   it fails to fetch ("object is not a committish") into a repo with a tag which points to a blob, like the test
-   repo's point_to_blob, as src/libgit2/transports/local.c compares the error code to an error class. Once the
-   library is built against a libgit2 with this fixed, the deletion can go. *)
-kernelTestUpstream[name_String] :=
-	Module[{repo = kernelTestClone[name]}, GitDeleteTag[repo, repo["Tags"]]; repo];
 (* Creates a commit with the given files, without using the index or working tree. *)
 kernelTestCommit[repo_GitRepo, files_Association, parents_List, message_String] :=
 	GitCommit[repo, message,
@@ -68,6 +62,59 @@ VerificationTest[
 	],
 	{"main", {"main"}, True, True},
 	TestID -> "wolfram-language-first-commit-on-head-branch"
+]
+
+
+(* ::Text:: *)
+(*The time stamp of a signature can have a named time zone, given explicitly or by $TimeZone. The commit or tag gets the same instant, with the offset the zone has then: 5.5 for Asia/Kolkata, -5 for America/New_York in winter, and -7 for America/Los_Angeles in summer.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["named-time-zones"], dates, signature, commits, tag, timeZone, result},
+		dates = {
+			DateObject[{2020, 6, 15, 12, 0, 0}, TimeZone -> "Asia/Kolkata"],
+			DateObject[{2020, 1, 15, 12, 0, 0}, TimeZone -> "America/New_York"],
+			Block[{$TimeZone = "America/Los_Angeles"}, DateObject[{2020, 7, 1, 8, 30, 0}]]};
+		signature[date_] := <|"Name" -> "Wolfram Language", "Email" -> "wolfram-language@example.com", "TimeStamp" -> date|>;
+		commits = GitCommit[repo, "named time zone", ToGitObject[repo, "master"]["Tree"], {},
+			"AuthorSignature" -> signature[#], "CommitterSignature" -> signature[#]]& /@ dates;
+		tag = GitCreateTag[repo, "wolfram-language-named-time-zone", "master", "tag", "Signature" -> signature[First[dates]]];
+		timeZone[DateObject[_, _, _, zone_]] := zone;
+		result = {
+			{UnixTime[#], timeZone[#]}& /@ (#["Author"]["TimeStamp"]& /@ commits),
+			(#["Committer"] === #["Author"])& /@ commits,
+			{UnixTime[#], timeZone[#]}& @ GitProperties[tag]["TagCommitter"]["TimeStamp"],
+			UnixTime /@ dates};
+		GitClose[repo];
+		result
+	],
+	{{{1592202600, 5.5}, {1579107600, -5.}, {1593617400, -7.}}, {True, True, True}, {1592202600, 5.5},
+		{1592202600, 1579107600, 1593617400}},
+	TestID -> "wolfram-language-named-time-zones"
+]
+
+
+(* ::Text:: *)
+(*GitSignature[repo, ref, "Author"] and GitSignature[repo, ref, "Committer"] give either signature of a commit. Without the third argument, it gives the author.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["signature-roles"], author, committer, commit, result},
+		author = <|"Name" -> "Author", "Email" -> "author@example.com",
+			"TimeStamp" -> DateObject[{2020, 1, 1, 0, 0, 0}, TimeZone -> 1.]|>;
+		committer = <|"Name" -> "Committer", "Email" -> "committer@example.com",
+			"TimeStamp" -> DateObject[{2021, 1, 1, 0, 0, 0}, TimeZone -> -2.]|>;
+		commit = GitCommit[repo, "roles", ToGitObject[repo, "master"]["Tree"], {},
+			"AuthorSignature" -> author, "CommitterSignature" -> committer];
+		result = {GitSignature[repo, GitSHA[commit], "Author"], GitSignature[repo, GitSHA[commit], "Committer"],
+			GitSignature[repo, GitSHA[commit]]};
+		GitClose[repo];
+		result
+	],
+	{<|"Name" -> "Author", "Email" -> "author@example.com", "TimeStamp" -> DateObject[{2020, 1, 1, 0, 0, 0}, TimeZone -> 1.]|>,
+		<|"Name" -> "Committer", "Email" -> "committer@example.com", "TimeStamp" -> DateObject[{2021, 1, 1, 0, 0, 0}, TimeZone -> -2.]|>,
+		<|"Name" -> "Author", "Email" -> "author@example.com", "TimeStamp" -> DateObject[{2020, 1, 1, 0, 0, 0}, TimeZone -> 1.]|>},
+	TestID -> "wolfram-language-signature-roles"
 ]
 
 
@@ -193,8 +240,12 @@ VerificationTest[
 (*Fetches and pulls*)
 
 
+(* ::Text:: *)
+(*The upstream and its clone have the test repo's tag which points to a blob, point_to_blob. libgit2 1.9.8's local transport failed to fetch into such a repo ("object is not a committish"); the build patches it.*)
+
+
 VerificationTest[
-	Module[{upstream = kernelTestUpstream["pull-upstream"], clone, commit, result},
+	Module[{upstream = kernelTestClone["pull-upstream"], clone, commit, result},
 		clone = GitClone[kernelTestPath["pull-upstream"], kernelTestPath["pull-clone"]];
 		Export[kernelTestPath["pull-upstream/pulled.txt"], "pulled", "Text"];
 		GitAdd[upstream, "pulled.txt"];
@@ -274,7 +325,7 @@ VerificationTest[
 
 
 VerificationTest[
-	Module[{upstream = kernelTestUpstream["range-upstream"], clone, commit, result},
+	Module[{upstream = kernelTestClone["range-upstream"], clone, commit, result},
 		clone = GitClone[kernelTestPath["range-upstream"], kernelTestPath["range-clone"]];
 		commit = GitCommit[upstream, "upstream commit", ToGitObject[upstream, "master"]["Tree"], {"master"}];
 		commit = GitObject[GitSHA[commit], clone];
@@ -333,13 +384,78 @@ VerificationTest[
 	Module[{dir = kernelTestPath["clone-bare"], repo, opened, result},
 		repo = kernelTestClone["clone-bare", "Bare" -> True];
 		opened = GitOpen[dir];
-		result = {repo["BareQ"], opened === repo, DirectoryQ[opened["GitDirectory"]],
+		result = {repo["BareQ"], opened["BareQ"], opened === repo, DirectoryQ[opened["GitDirectory"]],
 			Count[Keys[GitRepos[]], AbsoluteFileName[dir]]};
 		GitClose[repo];
 		result
 	],
-	{True, True, True, 1},
+	{True, True, True, True, 1},
 	TestID -> "wolfram-language-open-bare-clone"
+]
+
+
+(* ::Text:: *)
+(*A failed clone into an existing directory doesn't leave the repo GitClone made there first open.*)
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["clone-failed"], source = kernelTestPath["clone-failed-nonexistent.git"], result},
+		CreateDirectory[dir];
+		result = {
+			GitClone["file://" <> If[$OperatingSystem === "Windows", "/", ""] <> StringReplace[source, "\\" -> "/"], dir],
+			DirectoryQ[dir], DirectoryQ[FileNameJoin[{dir, ".git"}]],
+			MemberQ[Keys[GitRepos[]], AbsoluteFileName[dir]], GitOpen[dir]};
+		DeleteDirectory[dir, DeleteContents -> True];
+		result
+	],
+	{$Failed, True, False, False, $Failed},
+	{GitClone::fetchfailed},
+	TestID -> "wolfram-language-failed-clone-into-directory"
+]
+
+
+(* ::Text:: *)
+(*libgit2 refuses to open a repo which another user owns, unless git's safe.directory setting lists it. GitOpen says so, once, and GitRepoQ, a predicate, just gives False. When the tests run as root (as in CI), the repo is given to nobody. Otherwise, its working tree is set to /, which root owns. The test is skipped on Windows.*)
+
+
+kernelTestNotOwnedRepo[name_String] :=
+	Module[{dir = kernelTestPath[name], stream},
+		GitClose[GitInit[dir]];
+		If[StringTrim[RunProcess[{"id", "-u"}, "StandardOutput"]] === "0",
+			RunProcess[{"chown", "-R", "nobody", dir}],
+			stream = OpenAppend[FileNameJoin[{dir, ".git", "config"}]];
+			WriteString[stream, "[core]\n\tworktree = /\n"];
+			Close[stream]];
+		dir
+	];
+
+
+If[$OperatingSystem =!= "Windows",
+VerificationTest[
+	Module[{dir = kernelTestNotOwnedRepo["not-owned-open"]},
+		{GitOpen[dir], MemberQ[Keys[GitRepos[]], AbsoluteFileName[dir]]}
+	],
+	{$Failed, False},
+	{GitOpen::notowner},
+	TestID -> "wolfram-language-open-repo-of-another-user"
+]]
+
+
+If[$OperatingSystem =!= "Windows",
+VerificationTest[
+	GitRepoQ[kernelTestNotOwnedRepo["not-owned-repoq"]],
+	False,
+	TestID -> "wolfram-language-repoq-repo-of-another-user"
+]]
+
+
+VerificationTest[
+	Module[{dir = kernelTestPath["not-a-repo"]},
+		CreateDirectory[dir];
+		{GitOpen[dir], GitRepoQ[dir]}
+	],
+	{$Failed, False},
+	TestID -> "wolfram-language-open-directory-which-is-not-a-repo"
 ]
 
 
@@ -442,6 +558,44 @@ VerificationTest[
 	],
 	{True, "Blob", "ce013625030ba8dba906f756967f9e9ca394464a", "hello\n", "hey there\n"},
 	TestID -> "wolfram-language-trees-and-blobs"
+]
+
+
+(* ::Text:: *)
+(*If the library can't read a blob, GitReadBlob gives $Failed, rather than decoding or importing $Failed.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["read-blob-tree"], result},
+		result = GitReadBlob[ToGitObject[repo, "master"]["Tree"]];
+		GitClose[repo];
+		result
+	],
+	$Failed,
+	{GitReadBlob::noblob},
+	TestID -> "wolfram-language-read-blob-failure"
+]
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["read-blob-tree-formats"], tree, result},
+		tree = ToGitObject[repo, "master"]["Tree"];
+		result = {GitReadBlob[tree, "Text"], GitReadBlob[tree, "HeldExpressions"]};
+		GitClose[repo];
+		result
+	],
+	{$Failed, $Failed},
+	{GitReadBlob::noblob, GitReadBlob::noblob},
+	TestID -> "wolfram-language-read-blob-failure-formats"
+]
+
+
+VerificationTest[
+	GitReadBlob[GitObject["ce013625030ba8dba906f756967f9e9ca394464a",
+		GitRepo[<|"GitDirectory" -> kernelTestPath["read-blob-nonexistent/.git/"]|>]]],
+	$Failed,
+	{GitReadBlob::badrepo},
+	TestID -> "wolfram-language-read-blob-bad-repo"
 ]
 
 
