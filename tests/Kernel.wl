@@ -14,12 +14,6 @@ CreateDirectory[$KernelTestDirectory];
 kernelTestPath[name_String] := FileNameJoin[{$KernelTestDirectory, name}];
 kernelTestClone[name_String, opts___] :=
 	GitClone[FileNameJoin[{$TestRepos, "testrepo", ".gitted"}], kernelTestPath[name], opts];
-(* A clone of the test repo to fetch from. Its tags are deleted, because of a bug in libgit2 1.9.8's local transport:
-   it fails to fetch ("object is not a committish") into a repo with a tag which points to a blob, like the test
-   repo's point_to_blob, as src/libgit2/transports/local.c compares the error code to an error class. Once the
-   library is built against a libgit2 with this fixed, the deletion can go. *)
-kernelTestUpstream[name_String] :=
-	Module[{repo = kernelTestClone[name]}, GitDeleteTag[repo, repo["Tags"]]; repo];
 (* Creates a commit with the given files, without using the index or working tree. *)
 kernelTestCommit[repo_GitRepo, files_Association, parents_List, message_String] :=
 	GitCommit[repo, message,
@@ -246,8 +240,12 @@ VerificationTest[
 (*Fetches and pulls*)
 
 
+(* ::Text:: *)
+(*The upstream and its clone have the test repo's tag which points to a blob, point_to_blob. libgit2 1.9.8's local transport failed to fetch into such a repo ("object is not a committish"); the build patches it.*)
+
+
 VerificationTest[
-	Module[{upstream = kernelTestUpstream["pull-upstream"], clone, commit, result},
+	Module[{upstream = kernelTestClone["pull-upstream"], clone, commit, result},
 		clone = GitClone[kernelTestPath["pull-upstream"], kernelTestPath["pull-clone"]];
 		Export[kernelTestPath["pull-upstream/pulled.txt"], "pulled", "Text"];
 		GitAdd[upstream, "pulled.txt"];
@@ -327,7 +325,7 @@ VerificationTest[
 
 
 VerificationTest[
-	Module[{upstream = kernelTestUpstream["range-upstream"], clone, commit, result},
+	Module[{upstream = kernelTestClone["range-upstream"], clone, commit, result},
 		clone = GitClone[kernelTestPath["range-upstream"], kernelTestPath["range-clone"]];
 		commit = GitCommit[upstream, "upstream commit", ToGitObject[upstream, "master"]["Tree"], {"master"}];
 		commit = GitObject[GitSHA[commit], clone];
