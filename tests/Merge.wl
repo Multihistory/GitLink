@@ -754,6 +754,136 @@ VerificationTest[
 ]
 
 
+(* Only a commit which goes on HEAD ends a cherry-pick: not a commit on another branch at HEAD's commit, a commit with HEAD's
+   SHA as its parent (which moves no branch), or a commit on HEAD whose checkout fails. They removed CHERRY_PICK_HEAD and
+   MERGE_MSG, so that git cherry-pick --continue failed, and a later git commit didn't get the author of the picked commit.
+   The files are restored after each commit, so that each one is checked by itself. *)
+VerificationTest[
+	withRepo[
+		Module[{m0, picked, gitFile, saved, restore, state, other, onSHA, c1},
+			gitFile[name_] := FileNameJoin[{$Repo["GitDirectory"], name}];
+			restore[] := (KeyValueMap[Export[gitFile[#1], #2, "String"]&, saved]; GitLink`Private`FlushRepoPropertiesCache[]);
+			state[] := (GitLink`Private`FlushRepoPropertiesCache[];
+				{GitProperties[$Repo, "State"], FileExistsQ /@ gitFile /@ {"CHERRY_PICK_HEAD", "MERGE_MSG"}});
+			writeFile["a", "a0"];
+			m0 = GitCommit[$Repo, "m0"];
+			GitCreateBranch[$Repo, "other", m0];
+			picked = commit[<|"a" -> "a0", "c" -> "c1"|>, {m0}, "AuthorSignature" -> <|"Name" -> "Picker", "Email" -> "picker@example.com"|>];
+			{
+				GitCherryPick[$Repo, picked, "master"],
+				saved = AssociationMap[ReadString[gitFile[#]]&, {"CHERRY_PICK_HEAD", "MERGE_MSG"}];
+				state[],
+				other = GitCommit[$Repo, "on other", tree[<|"a" -> "other"|>], {"other"}];
+				{other["Parents"] === {m0}, ToGitObject[$Repo, "other"] === other, ToGitObject[$Repo, "HEAD"] === m0},
+				state[],
+				restore[];
+				onSHA = GitCommit[$Repo, "on HEAD's SHA", tree[<|"a" -> "sha"|>], {GitSHA[m0]}];
+				{onSHA["Parents"] === {m0}, ToGitObject[$Repo, "HEAD"] === m0, GitProperties[$Repo, "HeadBranch"]},
+				state[],
+				restore[];
+				(* the checkout would overwrite the file which the cherry-pick added *)
+				GitCommit[$Repo, "checkout fails", tree[<|"a" -> "a0", "c" -> "c-other"|>], {"HEAD"}],
+				{ToGitObject[$Repo, "HEAD"] === m0, readFile["c"]},
+				state[],
+				restore[];
+				c1 = GitCommit[$Repo, "c1"];
+				{files[c1], c1["Parents"] === {m0}, ToGitObject[$Repo, "master"] === c1},
+				state[]
+			}
+		]]
+	,
+	{True, {"CherryPick", {True, True}}, {True, True, True}, {"CherryPick", {True, True}}, {True, True, "master"},
+		{"CherryPick", {True, True}}, $Failed, {True, "c1"}, {"CherryPick", {True, True}},
+		{<|"a" -> "a0", "c" -> "c1"|>, True, True}, {"None", {False, False}}}
+	,
+	{GitCommit::checkoutconflict}
+	,
+	TestID -> "commits-merges-CommitOffHeadKeepsCherryPick"
+]
+
+
+(* The same for the files that git merge --squash leaves *)
+VerificationTest[
+	withRepo[
+		Module[{c0, gitFile, restore, stateFiles, c1},
+			gitFile[name_] := FileNameJoin[{$Repo["GitDirectory"], name}];
+			restore[] := (
+				Export[gitFile["SQUASH_MSG"], "Squashed commit of the following:\n", "Text"];
+				Export[gitFile["AUTO_MERGE"], GitSHA[tree[<|"a" -> "a1"|>]] <> "\n", "Text"];
+				GitLink`Private`FlushRepoPropertiesCache[]);
+			stateFiles[] := FileExistsQ /@ gitFile /@ {"SQUASH_MSG", "AUTO_MERGE"};
+			writeFile["a", "a0"];
+			c0 = GitCommit[$Repo, "c0"];
+			GitCreateBranch[$Repo, "other", c0];
+			writeFile["a", "a1"];
+			restore[];
+			{
+				GitCommit[$Repo, "on other", tree[<|"a" -> "other"|>], {"other"}]["Parents"] === {c0},
+				stateFiles[],
+				restore[];
+				GitCommit[$Repo, "on HEAD's SHA", tree[<|"a" -> "sha"|>], {GitSHA[c0]}]["Parents"] === {c0},
+				stateFiles[],
+				restore[];
+				(* the checkout would overwrite the staged change *)
+				GitCommit[$Repo, "checkout fails", tree[<|"a" -> "other"|>], {"HEAD"}],
+				ToGitObject[$Repo, "HEAD"] === c0,
+				stateFiles[],
+				restore[];
+				c1 = GitCommit[$Repo, "c1"];
+				{c1["Parents"] === {c0}, files[c1]},
+				stateFiles[]
+			}
+		]]
+	,
+	{True, {True, True}, True, {True, True}, $Failed, True, {True, True}, {True, <|"a" -> "a1"|>}, {False, False}}
+	,
+	{GitCommit::checkoutconflict}
+	,
+	TestID -> "commits-merges-CommitOffHeadKeepsSquash"
+]
+
+
+(* Nor is a commit which doesn't go on HEAD the commit of a merge in progress: it has the parents it is given, and the merge
+   stays. (A commit on another branch at HEAD's commit, or with HEAD's SHA as its parent, got the merged heads as parents, and
+   ended the merge.) A commit on HEAD with a tree other than the index's still is. The files are restored after each commit,
+   so that each one is checked by itself. *)
+VerificationTest[
+	withRepo[
+		Module[{c0, feature, c1, gitFile, saved, restore, state, merge},
+			gitFile[name_] := FileNameJoin[{$Repo["GitDirectory"], name}];
+			restore[] := (KeyValueMap[Export[gitFile[#1], #2, "String"]&, saved]; GitLink`Private`FlushRepoPropertiesCache[]);
+			state[] := (GitLink`Private`FlushRepoPropertiesCache[]; {GitProperties[$Repo, "State"], FileExistsQ[gitFile["MERGE_HEAD"]]});
+			writeFile["f.txt", "f0"]; writeFile["g.txt", "g0"];
+			c0 = GitCommit[$Repo, "c0"];
+			feature = GitCommit[$Repo, "feature", tree[<|"f.txt" -> "f1", "g.txt" -> "g0"|>], {GitSHA[c0]}];
+			GitCreateBranch[$Repo, "feature", feature];
+			writeFile["g.txt", "g1"];
+			c1 = GitCommit[$Repo, "c1"];
+			GitCreateBranch[$Repo, "other", c1];
+			GitMerge[$Repo, "feature", "AllowCommit" -> False, "AllowFastForward" -> False];
+			saved = AssociationMap[ReadString[gitFile[#]]&, Select[{"MERGE_HEAD", "MERGE_MODE", "MERGE_MSG"}, FileExistsQ[gitFile[#]]&]];
+			{
+				state[],
+				GitCommit[$Repo, "on other", tree[<|"f.txt" -> "other"|>], {"other"}]["Parents"] === {c1},
+				state[],
+				restore[];
+				GitCommit[$Repo, "on HEAD's SHA", tree[<|"f.txt" -> "sha"|>], {GitSHA[c1]}]["Parents"] === {c1},
+				state[],
+				restore[];
+				(* a tree which keeps HEAD's f.txt, so that the checkout doesn't overwrite the merged one *)
+				merge = GitCommit[$Repo, "merge", tree[<|"f.txt" -> "f0", "g.txt" -> "g1", "h.txt" -> "h"|>], {"HEAD"}];
+				{merge["Parents"] === {c1, feature}, ToGitObject[$Repo, "master"] === merge, GitProperties[$Repo, "HeadBranch"],
+					readFile["h.txt"]},
+				state[]
+			}
+		]]
+	,
+	{{"Merge", True}, True, {"Merge", True}, True, {"Merge", True}, {True, True, "master", "h"}, {"None", False}}
+	,
+	TestID -> "commits-merges-CommitOffHeadKeepsMerge"
+]
+
+
 (* ::Subsection:: *)
 (*Commits and signatures*)
 

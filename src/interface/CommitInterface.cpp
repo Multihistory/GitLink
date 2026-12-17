@@ -60,19 +60,10 @@ EXTERN_C DLLEXPORT int GitCommitProperties(WolframLibraryData libData, MLINK lnk
 	return LIBRARY_NO_ERROR;
 }
 
-/// Whether a commit with these parents concludes the merge, cherry-pick or revert in progress, if any, as git
-/// commit does: it's a commit on HEAD (whose first parent is HEAD's commit). Then the files that record the
-/// operation (MERGE_HEAD, CHERRY_PICK_HEAD, MERGE_MSG, ...) are to be removed, so that they don't make a later
-/// commit a merge, or give it the author of the cherry-picked commit. Like git commit, that's done in any state,
-/// e.g., for the SQUASH_MSG of git merge --squash, which leaves the repo in no state.
-static bool concludesOperation(const GitLinkRepository& repo, const GitLinkCommitDeque& parents)
-{
-	git_oid headOid;
-	if (parents.size() == 0 || git_reference_name_to_id(&headOid, repo.repo(), "HEAD") != 0)
-		return false;
-	return git_oid_equal(parents.front().oid(), &headOid);
-}
-
+/// GitCommit[repo, message, tree, parents, author, committer, onHead] creates a commit. onHead says whether the
+/// commit is to go on HEAD (GitCommit in GitLink.wl moves HEAD, or its branch, to it): only then does it conclude a
+/// merge in progress, and get the merged heads (MERGE_HEAD) as parents. It doesn't end the merge, cherry-pick or
+/// revert in progress, which only HEAD's move to the commit does (see GitCleanupOperationState).
 EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 {
 	long argCount;
@@ -83,6 +74,7 @@ EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 	MLExpr parentsExpr(lnk);
 	MLExpr authorExpr(lnk);
 	MLExpr committerExpr(lnk);
+	MLExpr onHeadExpr(lnk);
 
 	if (!repo.isValid())
 	{
@@ -115,17 +107,37 @@ EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 	}
 	else
 	{
-		// before addMergeHeads changes the parents (it can drop HEAD, if it fast-forwards to a merged head)
-		bool concludes = concludesOperation(repo, parents);
-		MergeFactory::addMergeHeads(repo, parents);
+		if (onHeadExpr.testSymbol("True"))
+			MergeFactory::addMergeHeads(repo, parents);
 		GitLinkCommit commit(repo, tree, parents, author, committer, message);
 		if (!commit.isValid())
 			commit.mlHandleError(libData, "GitCommit");
-		else if (concludes)
-			repo.cleanupOperationState();
 		commit.write(lnk);
 	}
 
+	return LIBRARY_NO_ERROR;
+}
+
+/// Removes the files that record a merge, cherry-pick or revert in progress (MERGE_HEAD, CHERRY_PICK_HEAD,
+/// MERGE_MSG, ...), as git commit does when its commit concludes it. GitCommit in GitLink.wl calls it once it has
+/// moved HEAD's branch to such a commit; when it moves HEAD itself, GitLinkRepository::setHead removes them. They
+/// stay if the commit doesn't go on HEAD, so that, e.g., git cherry-pick --continue still works.
+EXTERN_C DLLEXPORT int GitCleanupOperationState(WolframLibraryData libData, MLINK lnk)
+{
+	long argCount;
+	MLCheckFunction(lnk, "List", &argCount);
+	GitLinkRepository repo(lnk);
+
+	if (!repo.isValid())
+	{
+		repo.mlHandleError(libData, "GitCommit");
+		MLPutSymbol(lnk, "$Failed");
+	}
+	else
+	{
+		repo.cleanupOperationState();
+		MLPutSymbol(lnk, "Null");
+	}
 	return LIBRARY_NO_ERROR;
 }
 

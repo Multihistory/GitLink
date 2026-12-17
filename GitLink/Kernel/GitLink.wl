@@ -170,6 +170,7 @@ Block[{path, libraryDirectories, $LibraryPath = $LibraryPath, libname, libfile},
 		GL`GitInit = glFunctionLoad[True, "GitInit"];
 		GL`GitFetch = glFunctionLoad[True, "GitFetch"];
 		GL`GitCommit = glFunctionLoad[True, "GitCommit"];
+		GL`GitCleanupOperationState = glFunctionLoad[True, "GitCleanupOperationState"];
 		GL`GitPush = glFunctionLoad[True, "GitPush"];
 		GL`GitCherryPick = glFunctionLoad[True, "GitCherryPick"];
 		GL`GitMerge = glFunctionLoad[True, "GitMerge"];
@@ -598,7 +599,7 @@ GitCommit[repo_GitRepo, log_String, tree_, parents_List, opts:OptionsPattern[]] 
 		{resolvedTree = tree,
 		indexTree = GL`GitIndexTree[repo],
 		resolvedParents = ToGitObject[repo, #]& /@ parents,
-		commitMessage, result},
+		commitMessage, headUpdate, result},
 
 		(* figure out the tree to be committed *)
 		If[resolvedTree === Automatic, resolvedTree = indexTree];
@@ -608,32 +609,63 @@ GitCommit[repo_GitRepo, log_String, tree_, parents_List, opts:OptionsPattern[]] 
 			Message[GitCommit::badcommitish]; Throw[$Failed, GitCommit]];
 		
 		commitMessage = If[TrueQ[OptionValue["StripCommentLines"]], stripCommentLines[log], log];
-		
+
+		(* Resolve what to do about HEAD before the commit is created (which changes no refs), as only a commit which
+		   is to go on HEAD concludes a merge in progress, and gets the merged heads as parents. A test which is
+		   neither True nor False (isHeadBranch of a GitObject) leaves HEAD and the branches alone. The properties are
+		   read afresh, as they were after the commit. *)
+		FlushRepoPropertiesCache[repo["GitDirectory"]];
+		headUpdate = Replace[
+			Which[
+				TrueQ[GitProperties[repo, "BareQ"]],
+					None,
+				(* the first commit on a new branch *)
+				TrueQ[repo["EmptyQ"]] || TrueQ[repo["UnbornHeadQ"]] && parents === {},
+					"CreateHeadBranch",
+				parents === {},
+					None,
+				indexTree === resolvedTree && isHeadBranch[repo, parents[[1]]],
+					"MoveHeadBranch",
+				indexTree === resolvedTree && ToGitObject[repo, parents[[1]]] === ToGitObject[repo, "HEAD"], (* detached *)
+					"SetHead",
+				isHeadBranch[repo, parents[[1]]],
+					"RelocateHeadBranch",
+				parents[[1]] === "HEAD", (* detached *)
+					"CheckoutHead",
+				GitBranchQ[repo, parents[[1]]],
+					"MoveBranch",
+				True,
+					None
+			],
+			Except[_String] -> None];
+
 		(* create the commit *)
 		result = GL`GitCommit[repo["GitDirectory"], commitMessage, resolvedTree, resolvedParents,
 			signatureWithNumericTimeZone[OptionValue["AuthorSignature"]],
-			signatureWithNumericTimeZone[OptionValue["CommitterSignature"]]];
+			signatureWithNumericTimeZone[OptionValue["CommitterSignature"]],
+			MemberQ[{"MoveHeadBranch", "SetHead", "RelocateHeadBranch", "CheckoutHead"}, headUpdate]];
 
-		(* resolve what to do about HEAD *)
-		Which[
-			!GitCommitQ[result] || TrueQ[GitProperties[repo, "BareQ"]],
-				0,
-			(* the first commit on a new branch *)
-			TrueQ[repo["EmptyQ"]] || TrueQ[repo["UnbornHeadQ"]] && parents === {},
-				GitCreateBranch[repo, unbornHeadBranch[repo], result],
-			parents === {},
-				0,
-			indexTree === resolvedTree && isHeadBranch[repo, parents[[1]]],
-				GitMoveBranch[repo["HeadBranch"], result],
-			indexTree === resolvedTree && ToGitObject[repo, parents[[1]]] === ToGitObject[repo, "HEAD"], (* detached *)
-				GL`GitSetHead[repo["GitDirectory"], GitSHA[result]],
-			isHeadBranch[repo, parents[[1]]],
-				relocateHeadBranchIfItExists[repo, result, GitCommit],
-			parents[[1]] === "HEAD", (* detached *)
-				GitCheckoutReference[repo, result],
-			GitBranchQ[repo, parents[[1]]],
-				GitMoveBranch[parents[[1]], result]
-		];
+		(* A commit which goes on HEAD ends the merge, cherry-pick or revert in progress (or the files that
+		   git merge --squash leaves), as git commit does, but only once HEAD is on it: when HEAD moves to it, the
+		   library does that, and when HEAD's branch moves to it, this does. *)
+		If[TrueQ[GitCommitQ[result]],
+			Switch[headUpdate,
+				"CreateHeadBranch",
+					GitCreateBranch[repo, unbornHeadBranch[repo], result],
+				"MoveHeadBranch",
+					If[TrueQ[GitMoveBranch[repo["HeadBranch"], result]],
+						GL`GitCleanupOperationState[repo["GitDirectory"]]],
+				"SetHead",
+					GL`GitSetHead[repo["GitDirectory"], GitSHA[result]],
+				"RelocateHeadBranch",
+					relocateHeadBranchIfItExists[repo, result, GitCommit],
+				"CheckoutHead",
+					GitCheckoutReference[repo, result],
+				"MoveBranch",
+					GitMoveBranch[parents[[1]], result],
+				None,
+					Null
+			]];
 		result
 	], GitCommit];
 
