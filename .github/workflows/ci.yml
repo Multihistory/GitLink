@@ -28,8 +28,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The ARM64 library is cross-compiled on an Intel Mac, because jobs for GitHub's macOS arm64 runners were
+          # often cancelled with no runner to take them. (CI doesn't run the macOS libraries, so nothing is lost. If the
+          # Intel runners go away, build both on macos-15, which cross-compiles the x86-64 library just as well.)
           - system-id: MacOSX-ARM64
-            runner: macos-15
+            runner: macos-15-intel
           - system-id: MacOSX-x86-64
             runner: macos-15-intel
           - system-id: Linux-x86-64
