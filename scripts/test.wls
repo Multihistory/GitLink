@@ -11,10 +11,15 @@
    (or WolframKernel -script scripts/test.wls ...). Exits with 1 if a test fails, or if GitLink could not be loaded. *)
 
 $repoRoot = ParentDirectory[DirectoryName[$InputFileName]];
-(* wolframscript passes the script name first, but WolframKernel -script doesn't. *)
-$arguments = If[MatchQ[$ScriptCommandLine, {first_String, ___} /; FileNameTake[first] === FileNameTake[$InputFileName]],
-  Rest[$ScriptCommandLine],
-  $ScriptCommandLine
+(* wolframscript passes the script name first. WolframKernel -script leaves $ScriptCommandLine empty, and the
+   arguments follow the script in $CommandLine. *)
+$arguments = Which[
+  MatchQ[$ScriptCommandLine, {first_String, ___} /; FileNameTake[first] === FileNameTake[$InputFileName]],
+    Rest[$ScriptCommandLine],
+  $ScriptCommandLine =!= {},
+    $ScriptCommandLine,
+  True,
+    Replace[$CommandLine, {{___, "-script", _, rest___} :> {rest}, _ -> {}}]
 ];
 $pacletFiles = Select[$arguments, StringEndsQ[".paclet"]];
 $testNames = Complement[$arguments, $pacletFiles];
@@ -22,10 +27,12 @@ $testNames = Complement[$arguments, $pacletFiles];
 fail[message_] := (Print["ERROR: ", message]; Exit[1]);
 
 (* Run with a home directory of its own, so that the user's git configuration (or the lack of one, as in CI) doesn't
-   change the results. libgit2 reads these variables when the library is loaded. *)
+   change the results. libgit2 reads these variables when the library is loaded. It doesn't honour
+   GIT_CONFIG_NOSYSTEM here, so the settings a system configuration may change are set explicitly. *)
 $testHome = CreateDirectory[];
 Export[FileNameJoin[{$testHome, ".gitconfig"}],
-  "[user]\n\tname = GitLink Tests\n\temail = gitlink-tests@example.com\n", "Text"];
+  "[user]\n\tname = GitLink Tests\n\temail = gitlink-tests@example.com\n" <>
+  "[init]\n\tdefaultBranch = master\n[core]\n\tautocrlf = false\n", "Text"];
 SetEnvironment[{
   "HOME" -> $testHome,
   "XDG_CONFIG_HOME" -> FileNameJoin[{$testHome, ".config"}],
@@ -61,10 +68,12 @@ $testFiles = If[$testNames === {},
 ];
 
 $failed = 0;
+$scratchDirectories = {$testHome};
 Do[
   Print["\n=== ", FileBaseName[file]];
   (* Run each file in an empty directory, so that it can't change the checkout. *)
-  SetDirectory[CreateDirectory[]];
+  AppendTo[$scratchDirectories, CreateDirectory[]];
+  SetDirectory[Last[$scratchDirectories]];
   $directoryStackDepth = Length[DirectoryStack[]];
   report = TestReport[file];
   (* Undo the SetDirectory calls a failed test may have left. *)
@@ -84,6 +93,9 @@ Do[
   $failed += report["TestsFailedCount"];
   If[Length[results] == 0, Print["FAILED: no tests ran"]; $failed++],
   {file, $testFiles}];
+
+(* Remove the directories the tests ran in. *)
+Quiet[DeleteDirectory[#, DeleteContents -> True]& /@ $scratchDirectories];
 
 Print[];
 If[$failed > 0, Print[$failed, " failed."]; Exit[1], Print["All tests passed."]; Exit[0]]

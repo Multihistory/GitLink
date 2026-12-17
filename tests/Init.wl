@@ -40,4 +40,7 @@ VerificationTest[
 ]
 
 
+Quiet[DeleteDirectory[$RepoRootDirectory, DeleteContents->True]];
+
+
 EndTestSection[]
