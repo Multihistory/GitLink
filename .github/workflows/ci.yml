@@ -16,6 +16,7 @@ concurrency:
 
 env:
   # The Wolfram Engine to take the LibraryLink and MathLink headers from (the libraries also load in older versions).
+  # scripts/get-wolfram-sdk.sh pins the SHA-256 of its macOS and Windows downloads (see HowToBuild.md to add a version).
   WOLFRAM_SDK_VERSION: "15.0"
   # Images are pinned by digest, so that a changed image can't silently change the build.
   MANYLINUX_IMAGE: quay.io/pypa/manylinux2014_x86_64:2026.12.11-1@sha256:87d00d62fe5a878c2ac82a1b6dd025b930ff665db6204298eff11f5d13cd0c35
@@ -84,6 +85,7 @@ jobs:
           path: build/deps/${{ matrix.system-id }}
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
 
+      # The key covers get-wolfram-sdk.sh, and so the SHA-256 hashes it pins: changing them gets the SDK again.
       - name: Restore Wolfram SDK
         id: sdk-cache
         uses: actions/cache/restore@v6
