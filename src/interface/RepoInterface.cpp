@@ -54,13 +54,16 @@ EXTERN_C DLLEXPORT int GitStatus(WolframLibraryData libData, MLINK lnk)
 	MLExpr doIgnored(lnk);
 	MLExpr recurseUntrackedDirs(lnk);
 
-	reportOpenFailure(libData, repo, "GitStatus");
 	RepoStatus status(repo, doRenames.asBool(), doIgnored.asBool(), recurseUntrackedDirs.asBool());
 
 	if (status.isValid())
 		status.writeStatus(lnk);
 	else
+	{
+		// e.g., barerepo, or why the repo couldn't be opened, which the status has from the repo
+		status.mlHandleError(libData, "GitStatus");
 		MLPutSymbol(lnk, "$Failed");
+	}
 	return LIBRARY_NO_ERROR;
 }
 

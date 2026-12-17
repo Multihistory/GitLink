@@ -284,6 +284,22 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*GitStatus says why it fails (it returned $Failed silently).*)
+
+
+VerificationTest[
+	repo = newRepo["status-bare", "Bare"->True];
+	GitStatus[repo]
+	,
+	$Failed
+	,
+	{GitStatus::barerepo}
+	,
+	TestID->"trees-index-refs-status-bare"
+]
+
+
 (* ::Subsection:: *)
 (*A locked index*)
 
