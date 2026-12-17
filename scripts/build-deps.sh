@@ -95,14 +95,17 @@ if [[ "${systemID}" == MacOSX-* ]]; then
   # Build with only the macOS SDK and what is built here, not with Homebrew's headers or libraries (in /usr/local on
   # Intel Macs: on GitHub's Intel runners, libgit2 was compiled with Homebrew's libssh2.h). So ignore the search paths
   # and flags of the environment, have pkg-config and CMake look only here, and put the headers built here first: as
-  # -I, they come before CPATH and the -isystem directories CMake adds. (CMAKE_C_FLAGS adds to the -arch and
-  # -mmacosx-version-min flags of CMAKE_OSX_ARCHITECTURES and CMAKE_OSX_DEPLOYMENT_TARGET.) checkHeaders then checks
-  # which headers the compiler used, in the dependency files that CMake's Makefile generator keeps.
+  # -I, they come before the -I/usr/local/include that Apple clang adds after the others, and before the -isystem
+  # directories CMake adds. (CMAKE_C_FLAGS adds to the -arch and -mmacosx-version-min flags of CMAKE_OSX_ARCHITECTURES
+  # and CMAKE_OSX_DEPLOYMENT_TARGET.) checkHeaders then checks which headers the compiler used, in the dependency files
+  # that CMake's Makefile generator keeps.
   unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS \
     PKG_CONFIG_PATH
   export PKG_CONFIG_LIBDIR="${prefix}/lib/pkgconfig"
+  # The shell gets CMAKE_C_FLAGS as they are, so the directory is quoted: its path may contain spaces. (Not single
+  # quotes, but OpenSSL can't be built in such a path anyway.)
   cmakeArgs+=(-G "Unix Makefiles" -DCMAKE_IGNORE_PREFIX_PATH="/usr/local;/opt/homebrew"
-    -DCMAKE_C_FLAGS="-I${prefix}/include")
+    -DCMAKE_C_FLAGS="-I'${prefix}/include'")
 fi
 
 # checkHeaders <build directory>...: on macOS, checks that nothing was compiled with Homebrew's headers.
@@ -237,9 +240,10 @@ PKG_CONFIG_PATH="${prefix}/lib/pkgconfig" cmake -S "${sources}/libgit2" -B "${so
   "${cmakeArgs[@]}" "${libgit2Args[@]}"
 cmake --build "${sources}/libgit2/build" --parallel "${jobs}"
 checkHeaders "${sources}/libgit2/build"
-# In particular, libgit2's SSH transport must have been compiled with the libssh2 built here.
-if [[ "${systemID}" == MacOSX-* ]] &&
-  ! grep -rF --include='*.d' "${prefix}/include/libssh2.h" "${sources}/libgit2/build" >/dev/null; then
+# In particular, libgit2's SSH transport must have been compiled with the libssh2 built here. (The dependency files
+# write a space in a path as "\ ".)
+if [[ "${systemID}" == MacOSX-* ]] && ! grep -rF --include='*.d' \
+  "$(printf '%s' "${prefix}/include/libssh2.h" | sed 's/ /\\ /g')" "${sources}/libgit2/build" >/dev/null; then
   echo "libgit2 wasn't compiled with ${prefix}/include/libssh2.h." >&2
   exit 1
 fi

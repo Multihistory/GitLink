@@ -136,6 +136,11 @@ jobs:
         if: matrix.system-id == 'MacOSX-x86-64' || matrix.system-id == 'Linux-x86-64'
         run: scripts/test-check-library.sh "${{ matrix.system-id }}"
 
+      # And that check-headers.sh finds Homebrew's headers, and only those, in the compiler's dependency files.
+      - name: Test check-headers.sh
+        if: matrix.system-id == 'MacOSX-x86-64'
+        run: scripts/test-check-headers.sh
+
       - uses: actions/upload-artifact@v7
         with:
           name: LibraryResources-${{ matrix.system-id }}

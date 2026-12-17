@@ -22,15 +22,17 @@ if [[ "${depfiles}" -eq 0 ]]; then
   exit 1
 fi
 
-# Each dependency is a path after whitespace, or at the start of a line.
-homebrew='(^|[[:space:]])(/usr/local|/opt/homebrew)/'
+# Each dependency is a path at the start of a line or after whitespace, but not after an escaped space ("\ "), which
+# is part of a path.
+homebrew='(^|(^|[^\\])[[:space:]]+)(/usr/local|/opt/homebrew)/'
 status=0
 files="$(grep -rlE --include='*.d' "${homebrew}" "$@")" || status=$?
 if [[ ${status} -eq 0 ]]; then
   echo "FAILED: these were compiled with headers from Homebrew:" >&2
   echo "${files}" >&2
   echo "The headers:" >&2
-  grep -rhoE --include='*.d' '(/usr/local|/opt/homebrew)/[^[:space:]]+' "$@" | sort -u >&2
+  grep -rhoE --include='*.d' "${homebrew}(\\\\[[:space:]]|[^[:space:]])+" "$@" | sed -E 's/^.?[[:space:]]+//' |
+    sort -u >&2
   exit 1
 elif [[ ${status} -ne 1 ]]; then
   echo "FAILED: could not read the dependency files in $*." >&2
