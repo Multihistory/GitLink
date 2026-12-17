@@ -71,6 +71,35 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*The time stamp of a signature can have a named time zone, given explicitly or by $TimeZone. The commit or tag gets the same instant, with the offset the zone has then: 5.5 for Asia/Kolkata, -5 for America/New_York in winter, and -7 for America/Los_Angeles in summer.*)
+
+
+VerificationTest[
+	Module[{repo = kernelTestClone["named-time-zones"], dates, signature, commits, tag, timeZone, result},
+		dates = {
+			DateObject[{2020, 6, 15, 12, 0, 0}, TimeZone -> "Asia/Kolkata"],
+			DateObject[{2020, 1, 15, 12, 0, 0}, TimeZone -> "America/New_York"],
+			Block[{$TimeZone = "America/Los_Angeles"}, DateObject[{2020, 7, 1, 8, 30, 0}]]};
+		signature[date_] := <|"Name" -> "Wolfram Language", "Email" -> "wolfram-language@example.com", "TimeStamp" -> date|>;
+		commits = GitCommit[repo, "named time zone", ToGitObject[repo, "master"]["Tree"], {},
+			"AuthorSignature" -> signature[#], "CommitterSignature" -> signature[#]]& /@ dates;
+		tag = GitCreateTag[repo, "wolfram-language-named-time-zone", "master", "tag", "Signature" -> signature[First[dates]]];
+		timeZone[DateObject[_, _, _, zone_]] := zone;
+		result = {
+			{UnixTime[#], timeZone[#]}& /@ (#["Author"]["TimeStamp"]& /@ commits),
+			(#["Committer"] === #["Author"])& /@ commits,
+			{UnixTime[#], timeZone[#]}& @ GitProperties[tag]["TagCommitter"]["TimeStamp"],
+			UnixTime /@ dates};
+		GitClose[repo];
+		result
+	],
+	{{{1592202600, 5.5}, {1579107600, -5.}, {1593617400, -7.}}, {True, True, True}, {1592202600, 5.5},
+		{1592202600, 1579107600, 1593617400}},
+	TestID -> "wolfram-language-named-time-zones"
+]
+
+
 (* ::Subsection:: *)
 (*Merges*)
 

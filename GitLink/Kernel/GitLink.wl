@@ -242,6 +242,20 @@ relocateHeadBranchIfItExists[repo_GitRepo, result_GitObject, throwTag_] :=
 	];
 
 
+(* The library takes the time zone of a signature's "TimeStamp" from the DateObject, and can only use a numeric one.
+   A named time zone (e.g. "Asia/Kolkata", or $TimeZone when it is one) is replaced by the offset which it has at
+   that instant, so that the time stays the same. Anything else is left for the library to check. *)
+numericTimeZone[date:DateObject[dateList_List, granularity_, calendar_, _String | _Entity]] :=
+	Replace[
+		Quiet[(UnixTime[DateObject[dateList, granularity, calendar, 0]] - UnixTime[date]) / 3600.],
+		{offset_Real :> DateObject[dateList, granularity, calendar, offset], _ :> date}];
+numericTimeZone[date_] := date;
+
+signatureWithNumericTimeZone[signature_Association /; KeyExistsQ[signature, "TimeStamp"]] :=
+	Append[signature, "TimeStamp" -> numericTimeZone[signature["TimeStamp"]]];
+signatureWithNumericTimeZone[signature_] := signature;
+
+
 (*
 Utility for stripping lines which start with '#'. Note that this will leave a
 blank line as the last line in the result if the last line in the input string
@@ -586,7 +600,8 @@ GitCommit[repo_GitRepo, log_String, tree_, parents_List, opts:OptionsPattern[]] 
 		
 		(* create the commit *)
 		result = GL`GitCommit[repo["GitDirectory"], commitMessage, resolvedTree, resolvedParents,
-			OptionValue["AuthorSignature"], OptionValue["CommitterSignature"]];
+			signatureWithNumericTimeZone[OptionValue["AuthorSignature"]],
+			signatureWithNumericTimeZone[OptionValue["CommitterSignature"]]];
 
 		(* resolve what to do about HEAD *)
 		Which[
@@ -867,7 +882,8 @@ Options[GitCreateTag] = {"Force"->False, "Signature"->Automatic};
 
 (* returns True/False *)
 GitCreateTag[repo_GitRepo, tag_String, commit:(_String|_GitObject):"HEAD", message:(None|_String):None, OptionsPattern[]] :=
-	GL`GitCreateTag[repo["GitDirectory"], tag, commit, message, TrueQ[OptionValue["Force"]], OptionValue["Signature"]];
+	GL`GitCreateTag[repo["GitDirectory"], tag, commit, message, TrueQ[OptionValue["Force"]],
+		signatureWithNumericTimeZone[OptionValue["Signature"]]];
 
 
 Options[GitDeleteTag] = {};
