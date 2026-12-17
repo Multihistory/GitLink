@@ -17,7 +17,8 @@ concurrency:
 env:
   # The Wolfram Engine to take the LibraryLink and MathLink headers from (the libraries also load in older versions).
   WOLFRAM_SDK_VERSION: "15.0"
-  MANYLINUX_IMAGE: quay.io/pypa/manylinux2014_x86_64
+  # Images are pinned by digest, so that a changed image can't silently change the build.
+  MANYLINUX_IMAGE: quay.io/pypa/manylinux2014_x86_64:2026.12.11-1@sha256:87d00d62fe5a878c2ac82a1b6dd025b930ff665db6204298eff11f5d13cd0c35
 
 jobs:
   build:
@@ -177,14 +178,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        wolfram: ["15.0", "12.3.0"]
-    env:
-      WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
+        include:
+          - wolfram: "15.0"
+            image: wolframresearch/wolframengine:15.0@sha256:3ac08d6aaa33e6dccdda38d14cf8a7e5c22cc84d037a1a7562900914a487ef65
+          - wolfram: "12.3.0"
+            image: wolframresearch/wolframengine:12.3.0@sha256:55ce7644a52be4ff654a15959c186f421a64c48b3d11e62de054a42c23113255
     steps:
       - name: Check for activation keys
         id: keys
+        env:
+          WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
         run: |
           if [ -n "${WOLFRAM_ACTIVATION_KEYS}" ]; then
+            # GitHub masks the whole secret, but not each key in it.
+            for key in ${WOLFRAM_ACTIVATION_KEYS}; do echo "::add-mask::${key}"; done
             echo "available=true" >> "${GITHUB_OUTPUT}"
           else
             echo "::warning::The WOLFRAM_ACTIVATION_KEYS secret is not set, so the kernel tests are skipped."
@@ -201,6 +208,8 @@ jobs:
 
       - name: Test
         if: steps.keys.outputs.available == 'true'
+        env:
+          WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
         # The Wolfram Engine image runs with docker run rather than as the job's container, because the actions can't
         # run in the older images (their glibc is too old for the actions' Node.js). The activation keys are passed by
         # name, so they don't appear on the command line. The paclet is installed as GitLink.paclet, the name of the
@@ -208,7 +217,7 @@ jobs:
         run: |
           cp build/paclet/GitLink-*.paclet build/GitLink.paclet
           docker run --rm --user root -e WOLFRAM_ACTIVATION_KEYS -v "${PWD}:/work" -w /work --entrypoint /bin/bash \
-            "wolframresearch/wolframengine:${{ matrix.wolfram }}" \
+            "${{ matrix.image }}" \
             -c "scripts/activate-wolfram-engine.sh && wolframscript -file scripts/test.wls build/GitLink.paclet"
 
   release:

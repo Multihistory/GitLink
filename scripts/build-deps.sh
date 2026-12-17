@@ -21,7 +21,7 @@ LIBGIT2_VERSION=1.9.8
 LIBGIT2_SHA256=392a850a06ae1810364c0bbdf0c7c25c969a0b9191455a44c256b8c65d4fa4ff
 
 # The oldest macOS versions the libraries support.
-MACOS_X86_64_DEPLOYMENT_TARGET=10.15
+MACOS_X86_64_DEPLOYMENT_TARGET=10.13
 MACOS_ARM64_DEPLOYMENT_TARGET=11.0
 
 repoRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -129,20 +129,22 @@ fetch "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VE
 unpack "openssl-${OPENSSL_VERSION}.tar.gz" openssl
 (
   cd "${sources}/openssl"
-  opensslOptions=(no-shared no-module no-engine no-dso no-legacy no-tests no-docs no-ui-console --libdir=lib)
+  # no-autoload-config: GitLink's OpenSSL never reads an openssl.cnf, which could load other code (and whose
+  # location, OPENSSLDIR, is a fixed path on the user's machine).
+  opensslOptions=(no-shared no-module no-engine no-dso no-legacy no-autoload-config no-tests no-docs no-ui-console
+    --libdir=lib)
   if [[ "${systemID}" == Windows-x86-64 ]]; then
     # OpenSSL needs a native Windows Perl (not the MSYS one from Git Bash), and no-asm avoids needing NASM.
     perl="${STRAWBERRY_PERL:-/c/Strawberry/perl/bin/perl.exe}"
     "${perl}" Configure "${opensslTarget}" "${opensslOptions[@]}" no-asm \
-      --prefix="$(cygpath -w "${prefix}")" --openssldir="$(cygpath -w "${prefix}/ssl")"
+      --prefix="$(cygpath -w "${prefix}")" # OPENSSLDIR keeps its default, %CommonProgramFiles%\SSL.
     nmake build_libs
     nmake install_dev
   else
-    # On Linux, look for the system certificates where most distributions keep them.
-    # GitLink also looks in other places at run time (see src/interface/gitLink.cpp).
-    if [[ "${systemID}" == Linux-x86-64 ]]; then openssldir=/etc/ssl; else openssldir="${prefix}/ssl"; fi
+    # On Linux, look for the system certificates where most distributions keep them. GitLink also looks in other
+    # places at run time (see src/interface/gitLink.cpp). (macOS uses the system's TLS, not OpenSSL's certificates.)
     ./Configure "${opensslTarget}" "${opensslOptions[@]}" "${archFlags[@]}" \
-      --prefix="${prefix}" --openssldir="${openssldir}"
+      --prefix="${prefix}" --openssldir=/etc/ssl
     make -j"${jobs}" build_libs
     make install_dev
   fi

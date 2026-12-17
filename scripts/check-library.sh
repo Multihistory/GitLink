@@ -15,7 +15,7 @@ directory="${repoRoot}/GitLink/LibraryResources/${systemID}"
 maxGlibc=2.17
 # The macOS versions the libraries must support (keep in sync with scripts/build-deps.sh).
 macOSMinimum_MacOSX_ARM64=11.0
-macOSMinimum_MacOSX_x86_64=10.15
+macOSMinimum_MacOSX_x86_64=10.13
 
 fail() {
   echo "FAILED: $*" >&2

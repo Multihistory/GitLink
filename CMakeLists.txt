@@ -16,7 +16,7 @@ cmake_minimum_required(VERSION 3.16)
 if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
   # Must be set before project(). Keep in sync with scripts/build-deps.sh.
   if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
   else()
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
   endif()
