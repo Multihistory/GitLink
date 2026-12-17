@@ -110,11 +110,11 @@ fetch() {
   fi
 }
 
-# unpack <file name> <directory>: unpacks a source archive into a fresh directory.
+# unpack <file name> <directory> [tar options]: unpacks a source archive into a fresh directory.
 unpack() {
   rm -rf "${sources:?}/$2"
   mkdir -p "${sources}/$2"
-  tar -xzf "${downloads}/$1" -C "${sources}/$2" --strip-components 1
+  tar -xzf "${downloads}/$1" -C "${sources}/$2" --strip-components 1 "${@:3}"
 }
 
 rm -rf "${prefix:?}"
@@ -164,7 +164,8 @@ cmake --install "${sources}/libssh2/build"
 echo "=== libgit2 ${LIBGIT2_VERSION} for ${systemID}"
 fetch "https://github.com/libgit2/libgit2/archive/refs/tags/v${LIBGIT2_VERSION}.tar.gz" \
   "libgit2-${LIBGIT2_VERSION}.tar.gz" "${LIBGIT2_SHA256}"
-unpack "libgit2-${LIBGIT2_VERSION}.tar.gz" libgit2
+# Skip the tests, which have symbolic links that Git Bash can't create on Windows.
+unpack "libgit2-${LIBGIT2_VERSION}.tar.gz" libgit2 --exclude '*/tests'
 libgit2Args=(
   -DBUILD_TESTS=OFF
   -DBUILD_CLI=OFF
@@ -173,7 +174,6 @@ libgit2Args=(
   -DUSE_SSH=libssh2
   -DUSE_HTTPS="${libgit2HTTPS}"
   -DUSE_SHA1=CollisionDetection
-  -DUSE_SHA256=Builtin
   -DUSE_BUNDLED_ZLIB=ON
   -DREGEX_BACKEND=builtin
   -DUSE_HTTP_PARSER=builtin

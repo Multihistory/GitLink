@@ -52,7 +52,7 @@ To run the tests:
 
     wolframscript -file scripts/test.wls
 
-or `wolframscript -file scripts/test.wls -- AddReset Commit` for some of them. To test a packed paclet instead, pass
+or `wolframscript -file scripts/test.wls AddReset Commit` for some of them. To test a packed paclet instead, pass
 the `.paclet` file (this installs it).
 
 #### Packing

@@ -25,7 +25,10 @@ mkdir -p "${output}"
 output="$(cd "${output}" && pwd)"
 
 for systemID in "${supportedSystemIDs[@]}"; do
-  library="$(find "${repoRoot}/GitLink/LibraryResources/${systemID}" -name 'gitLink.*' 2>/dev/null | head -n 1)"
+  library=""
+  if [[ -d "${repoRoot}/GitLink/LibraryResources/${systemID}" ]]; then
+    library="$(find "${repoRoot}/GitLink/LibraryResources/${systemID}" -name 'gitLink.*' | head -n 1)"
+  fi
   if [[ -n "${library}" ]]; then
     echo "${systemID}: ${library#"${repoRoot}/"}"
   elif [[ "${requireAll}" == --require-all-platforms ]]; then
@@ -42,8 +45,11 @@ paclet="${staging}/GitLink-${version}"
 mkdir -p "${paclet}"
 cp -R "${repoRoot}/GitLink/Kernel" "${repoRoot}/GitLink/Documentation" "${repoRoot}/GitLink/LibraryResources" \
   "${paclet}/"
-sed -E "s/Version -> \"[^\"]*\"/Version -> \"${version}\"/" "${repoRoot}/GitLink/PacletInfo.m" >"${paclet}/PacletInfo.m"
-if ! grep -q "Version -> \"${version}\"" "${paclet}/PacletInfo.m"; then
+# Only replace the Version field, not MathematicaVersion.
+sed -E "s/([[:space:],[])Version -> \"[^\"]*\"/\1Version -> \"${version}\"/" "${repoRoot}/GitLink/PacletInfo.m" \
+  >"${paclet}/PacletInfo.m"
+if ! grep -qE "[[:space:],[]Version -> \"${version}\"" "${paclet}/PacletInfo.m" ||
+  ! grep -q 'MathematicaVersion -> "12.1+"' "${paclet}/PacletInfo.m"; then
   echo "Could not set the version in PacletInfo.m." >&2
   exit 1
 fi

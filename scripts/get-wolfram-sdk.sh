@@ -35,7 +35,11 @@ download() {
 }
 
 work="$(mktemp -d)"
-trap 'rm -rf "${work}"' EXIT
+cleanup() {
+  if [[ -d "${work}/mount" ]]; then hdiutil detach -force "${work}/mount" >/dev/null 2>&1 || true; fi
+  rm -rf "${work}"
+}
+trap cleanup EXIT
 
 case "${systemID}" in
 Linux-x86-64)
@@ -53,9 +57,16 @@ Linux-x86-64)
   ;;
 MacOSX-ARM64 | MacOSX-x86-64)
   download Mac "${work}/WolframEngine.dmg"
-  hdiutil attach -nobrowse -readonly -mountpoint "${work}/mount" "${work}/WolframEngine.dmg" >/dev/null
-  installation="$(dirname "$(dirname "$(dirname "$(find "${work}/mount" -maxdepth 6 -type d \
-    -path "*/Contents/SystemFiles/IncludeFiles/C" | head -n 1)")")")"
+  hdiutil attach -nobrowse -readonly -noverify -noautoopen -mountpoint "${work}/mount" "${work}/WolframEngine.dmg" \
+    >/dev/null
+  # The Engine keeps the installation in Wolfram Engine.app/Contents/Resources/Wolfram Player.app.
+  includeDirectory="$(find "${work}/mount" -maxdepth 10 -type d -path "*/Contents/SystemFiles/IncludeFiles/C" |
+    head -n 1)"
+  if [[ -z "${includeDirectory}" ]]; then
+    echo "Could not find SystemFiles/IncludeFiles/C in the disk image." >&2
+    exit 1
+  fi
+  installation="$(dirname "$(dirname "$(dirname "${includeDirectory}")")")"
   echo "Wolfram installation in the disk image: ${installation}"
   copySDK "${installation}"
   hdiutil detach "${work}/mount" >/dev/null

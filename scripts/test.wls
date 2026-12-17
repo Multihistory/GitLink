@@ -6,21 +6,31 @@
    Usage:
      wolframscript -file scripts/test.wls                     tests the GitLink directory of this repository
      wolframscript -file scripts/test.wls GitLink-x.paclet    installs the paclet file and tests it
-     wolframscript -file scripts/test.wls -- Commit Tag        tests only tests/Commit.wl and tests/Tag.wl
+     wolframscript -file scripts/test.wls Commit Tag          runs only tests/Commit.wl and tests/Tag.wl
 
-   Exits with 1 if a test fails, or if GitLink could not be loaded. *)
+   (or WolframKernel -script scripts/test.wls ...). Exits with 1 if a test fails, or if GitLink could not be loaded. *)
 
 $repoRoot = ParentDirectory[DirectoryName[$InputFileName]];
-$arguments = Rest[$ScriptCommandLine];
-{$pacletFiles, $testNames} = Replace[
-  SplitBy[$arguments, # === "--" &],
-  {
-    {files___, {"--"}, names_ : {}} :> {Flatten[{files}], names},
-    {files_} :> {files, {}},
-    {} -> {{}, {}}
-  }];
+(* wolframscript passes the script name first, but WolframKernel -script doesn't. *)
+$arguments = If[MatchQ[$ScriptCommandLine, {first_String, ___} /; FileNameTake[first] === FileNameTake[$InputFileName]],
+  Rest[$ScriptCommandLine],
+  $ScriptCommandLine
+];
+$pacletFiles = Select[$arguments, StringEndsQ[".paclet"]];
+$testNames = Complement[$arguments, $pacletFiles];
 
 fail[message_] := (Print["ERROR: ", message]; Exit[1]);
+
+(* Run with a home directory of its own, so that the user's git configuration (or the lack of one, as in CI) doesn't
+   change the results. libgit2 reads these variables when the library is loaded. *)
+$testHome = CreateDirectory[];
+Export[FileNameJoin[{$testHome, ".gitconfig"}],
+  "[user]\n\tname = GitLink Tests\n\temail = gitlink-tests@example.com\n", "Text"];
+SetEnvironment[{
+  "HOME" -> $testHome,
+  "XDG_CONFIG_HOME" -> FileNameJoin[{$testHome, ".config"}],
+  "GIT_CONFIG_NOSYSTEM" -> "1"
+}];
 
 (* Load GitLink, from the given paclet file if there is one. *)
 
@@ -53,9 +63,12 @@ $testFiles = If[$testNames === {},
 $failed = 0;
 Do[
   Print["\n=== ", FileBaseName[file]];
-  SetDirectory[$GitLinkTestDirectory];
+  (* Run each file in an empty directory, so that it can't change the checkout. *)
+  SetDirectory[CreateDirectory[]];
+  $directoryStackDepth = Length[DirectoryStack[]];
   report = TestReport[file];
-  ResetDirectory[];
+  (* Undo the SetDirectory calls a failed test may have left. *)
+  While[Length[DirectoryStack[]] >= $directoryStackDepth, ResetDirectory[]];
   results = Values[report["TestResults"]];
   Do[
     If[result["Outcome"] =!= "Success",

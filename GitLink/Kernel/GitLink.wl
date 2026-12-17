@@ -83,6 +83,14 @@ $EvaluationFileName = Replace[$InputFileName, "" :> NotebookFileName[EvaluationN
 $GitLibraryPath := {}
 
 
+(* The LibraryResources directory of this paclet, so that its own library is loaded rather than that of another
+   installed version of GitLink that FindLibrary may find first. *)
+$pacletLibraryResources = If[StringQ[$InputFileName] && $InputFileName =!= "",
+	{FileNameJoin[{DirectoryName[$InputFileName, 2], "LibraryResources", $SystemID}]},
+	{}
+];
+
+
 (* Load functions from shared library, but noting which functions can have side effect
  * results on the repos, and triggering those functions to flush the cache on
  * GitProperties[_GitRepo] *)
@@ -100,7 +108,7 @@ glFunctionLoad[False, name_String, argTypes_, resultType_] :=
 	LibraryFunctionLoad[$GitLibrary, name, argTypes, resultType];
 
 InitializeGitLibrary[] := 
-Block[{path, $LibraryPath = Join[$GitLibraryPath, $LibraryPath], libname},
+Block[{path, $LibraryPath = Join[$GitLibraryPath, $pacletLibraryResources, $LibraryPath], libname},
 	libname = "gitLink";
 	path = FindLibrary[libname];
 	If[!StringQ[path],
