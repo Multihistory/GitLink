@@ -48,3 +48,6 @@ GitPull::noupstream = "GitPull failed to work because no upstream branch is defi
 General::noancfile = "GitLink could not determine an ancestor file for resolving conflicts while merging.";
 General::noconfunc = "A git merge failed, and no conflict functions were found to address the failure.";
 General::incompatexprs = "Encountered inconsistent heads `1` while attempting the \"ChooseBothArguments\" merge handler.";
+
+(* trees-index-refs *)
+General::barerepo = "The operation cannot be performed on a bare repo.";

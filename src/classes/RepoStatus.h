@@ -16,11 +16,15 @@ public:
 class RepoStatus : public GitLinkSuperClass
 {
 public:
-	RepoStatus(GitLinkRepository& repo, bool doRenames, bool includeIgnored = false, bool recurseUntrackedDirs = false);
+	/// recurseIgnoredDirs lists the files in ignored directories, rather than the directories (only matters if
+	/// includeIgnored is true).
+	RepoStatus(GitLinkRepository& repo, bool doRenames, bool includeIgnored = false, bool recurseUntrackedDirs = false,
+		bool recurseIgnoredDirs = false);
 
 	bool isValid() { return isValid_; };
 	void updateStatus();
-	void writeStatus(MLINK lnk);
+	void writeStatus(MLINK lnk) const;
+	/// whether filePath, or a directory containing it, has changes in the index or the working tree
 	bool fileChanged(const std::string& filePath);
 	void convertFileNamesToLower(WolframLibraryData libData);
 	FileNameSet allFileNames();
@@ -30,12 +34,13 @@ private:
 	bool doRenames_;
 	bool includeIgnored_;
 	bool recurseUntrackedDirs_;
+	bool recurseIgnoredDirs_;
 	GitLinkRepository& repo_;
 	FileStatusMap indexStatus_;
 	FileStatusMap workingTreeStatus_;
 
 
-	void writeFiles_(MLHelper& helper, const char* keyName, git_status_t status);
+	void writeFiles_(MLHelper& helper, const char* keyName, git_status_t status) const;
 
 	static int statusCallback_(const char* path, unsigned int status_flags, void* payload);
 };

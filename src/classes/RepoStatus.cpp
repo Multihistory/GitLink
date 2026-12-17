@@ -13,6 +13,7 @@
 #include "mathlink.h"
 #include "WolframLibrary.h"
 #include "git2.h"
+#include "git2/sys/errors.h"
 #include "GitLinkRepository.h"
 
 #include "Message.h"
@@ -27,12 +28,14 @@
 #include <codecvt>
 #endif
 
-RepoStatus::RepoStatus(GitLinkRepository& repo, bool doRenames, bool includeIgnored, bool recurseUntrackedDirs)
-	: repo_(repo)
-	, isValid_(false)
+RepoStatus::RepoStatus(GitLinkRepository& repo, bool doRenames, bool includeIgnored, bool recurseUntrackedDirs,
+		bool recurseIgnoredDirs)
+	: isValid_(false)
 	, doRenames_(doRenames)
 	, includeIgnored_(includeIgnored)
 	, recurseUntrackedDirs_(recurseUntrackedDirs)
+	, recurseIgnoredDirs_(recurseIgnoredDirs)
+	, repo_(repo)
 {
 	updateStatus();
 }
@@ -55,7 +58,7 @@ void RepoStatus::updateStatus()
 	}
 
 	git_status_options options;
-	git_status_init_options(&options, GIT_STATUS_OPTIONS_VERSION);
+	git_status_options_init(&options, GIT_STATUS_OPTIONS_VERSION);
 
 	options.show = GIT_STATUS_SHOW_INDEX_ONLY;
 	options.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED | GIT_STATUS_OPT_EXCLUDE_SUBMODULES | GIT_STATUS_OPT_UPDATE_INDEX;
@@ -65,17 +68,35 @@ void RepoStatus::updateStatus()
 						GIT_STATUS_OPT_RENAMES_FROM_REWRITES;
 	if (includeIgnored_)
 		options.flags |= GIT_STATUS_OPT_INCLUDE_IGNORED;
+	if (includeIgnored_ && recurseIgnoredDirs_)
+		options.flags |= GIT_STATUS_OPT_RECURSE_IGNORED_DIRS;
 	if (recurseUntrackedDirs_)
 		options.flags |= GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
 
-	if (git_status_foreach_ext(repo_.repo(), &options, RepoStatus::statusCallback_, (void *)&indexStatus_))
+	// GIT_STATUS_OPT_UPDATE_INDEX makes libgit2 write refreshed stat data to the index, which fails if the
+	// index can't be written (another process holds index.lock, or the repo is read-only). The refresh is only
+	// an optimization, so if the status fails, try again without it.
+	auto getStatus = [this, &options](FileStatusMap& statusMap)
+	{
+		int result = git_status_foreach_ext(repo_.repo(), &options, RepoStatus::statusCallback_, (void*)&statusMap);
+		if (result != 0 && (options.flags & GIT_STATUS_OPT_UPDATE_INDEX))
+		{
+			statusMap.clear();
+			git_error_clear();
+			options.flags &= ~(unsigned int) GIT_STATUS_OPT_UPDATE_INDEX;
+			result = git_status_foreach_ext(repo_.repo(), &options, RepoStatus::statusCallback_, (void*)&statusMap);
+		}
+		return result;
+	};
+
+	if (getStatus(indexStatus_))
 	{
 		errCode_ = Message::NoIndex;
 		return;
 	}
 
 	options.show = GIT_STATUS_SHOW_WORKDIR_ONLY;
-	if (git_status_foreach_ext(repo_.repo(), &options, RepoStatus::statusCallback_, (void*)&workingTreeStatus_))
+	if (getStatus(workingTreeStatus_))
 	{
 		errCode_ = Message::NoWorkingTree;
 		return;
@@ -83,7 +104,7 @@ void RepoStatus::updateStatus()
 	isValid_ = true;
 }
 
-void RepoStatus::writeStatus(MLINK lnk)
+void RepoStatus::writeStatus(MLINK lnk) const
 {
 	MLHelper helper(lnk);
 	helper.beginFunction("Association");
@@ -102,6 +123,17 @@ void RepoStatus::writeStatus(MLINK lnk)
 	if (doRenames_)
 		writeFiles_(helper, "IndexRenamed", GIT_STATUS_INDEX_RENAMED);
 	writeFiles_(helper, "IndexTypeChange", GIT_STATUS_INDEX_TYPECHANGE);
+
+	// Files with conflicts have only the GIT_STATUS_CONFLICTED flag, so they aren't in any of the lists above.
+	// The key is only present when there are conflicts, so that the result is unchanged otherwise.
+	for (const auto& entry : workingTreeStatus_)
+	{
+		if ((entry.second & GIT_STATUS_CONFLICTED) != 0)
+		{
+			writeFiles_(helper, "Conflicted", GIT_STATUS_CONFLICTED);
+			break;
+		}
+	}
 
 	helper.endFunction();
 }
@@ -147,25 +179,31 @@ bool RepoStatus::fileChanged(const std::string& filePath)
 		return true;
 	if (workingTreeStatus_.count(filePath))
 		return true;
+
+	// Unless the status recursed into them, untracked directories are listed as "dir/", without the files in them.
+	if (workingTreeStatus_.count(filePath + "/"))
+		return true;
+	for (size_t pos = filePath.find('/'); pos != std::string::npos; pos = filePath.find('/', pos + 1))
+	{
+		if (workingTreeStatus_.count(filePath.substr(0, pos + 1)))
+			return true;
+	}
 	return false;
 }
 
-void RepoStatus::writeFiles_(MLHelper& helper, const char* keyName, git_status_t status)
+void RepoStatus::writeFiles_(MLHelper& helper, const char* keyName, git_status_t status) const
 {
-	FileStatusMap& statusList = workingTreeStatus_;
-	if (status == GIT_STATUS_INDEX_NEW ||
+	const bool isIndexStatus = (status == GIT_STATUS_INDEX_NEW ||
 		status == GIT_STATUS_INDEX_MODIFIED ||
 		status == GIT_STATUS_INDEX_DELETED ||
 		status == GIT_STATUS_INDEX_RENAMED ||
-		status == GIT_STATUS_INDEX_TYPECHANGE)
-	{
-		statusList = indexStatus_;
-	}
+		status == GIT_STATUS_INDEX_TYPECHANGE);
+	const FileStatusMap& statusList = isIndexStatus ? indexStatus_ : workingTreeStatus_;
 
 	helper.putRule(keyName);
 	helper.beginList();
 
-	for (auto& entry : statusList)
+	for (const auto& entry : statusList)
 	{
 		if ((entry.second & status) != 0)
 			helper.putString(PathString(entry.first));
@@ -186,9 +224,10 @@ std::deque<std::string> FileNameSet::getPathSpecMatches(const PathString& spec)
 	std::deque<std::string> matches;
 	const char* specCstr = spec.git().c_str();
 	const git_strarray specArray { const_cast<char**>(&specCstr), 1 };
-	git_pathspec* pathspec;
+	git_pathspec* pathspec = NULL;
 
-	git_pathspec_new(&pathspec, &specArray);
+	if (git_pathspec_new(&pathspec, &specArray) != 0)
+		return matches;
 
 	for (const auto& it : *this)
 		if (git_pathspec_matches_path(pathspec, 0, it.c_str()))
