@@ -6,11 +6,9 @@ Thank you for taking the time to contribute to this fork of GitLink. It's mainta
 
 By contributing to this repository, you agree and affirm that:
 
-> The maintainers of this fork may release your contribution under the terms of the [MIT license](https://opensource.org/license/mit); and
+> You license your contribution under the [Creative Commons Attribution-NonCommercial 4.0 International License](https://creativecommons.org/licenses/by-nc/4.0/), the license of GitLink as a whole (see [COPYING.md](COPYING.md)); and
 
 > You have read and agreed to the [Developer Certificate of Origin](https://developercertificate.org/), version 1.1 or later.
-
-GitLink as a whole, which your contribution becomes part of, is under the license in [COPYING.md](COPYING.md), not the MIT license.
 
 ## Bug reports
 
