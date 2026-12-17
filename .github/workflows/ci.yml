@@ -58,7 +58,7 @@ jobs:
         with:
           path: build/deps/${{ matrix.system-id }}
           # The Linux libraries depend on the image they're built in.
-          key: deps-${{ matrix.system-id }}-${{ matrix.runner }}-${{ matrix.system-id == 'Linux-x86-64' && env.MANYLINUX_IMAGE || 'native' }}-${{ hashFiles('scripts/build-deps.sh') }}
+          key: deps-${{ matrix.system-id }}-${{ matrix.runner }}-${{ matrix.system-id == 'Linux-x86-64' && env.MANYLINUX_IMAGE || 'native' }}-${{ hashFiles('scripts/build-deps.sh', 'scripts/check-headers.sh') }}
 
       - name: Build dependencies
         if: steps.deps-cache.outputs.cache-hit != 'true'
@@ -111,9 +111,12 @@ jobs:
             ;;
           MacOSX-*)
             if [[ "${{ matrix.system-id }}" == MacOSX-ARM64 ]]; then arch=arm64; else arch=x86_64; fi
-            cmake -S . -B "build/${{ matrix.system-id }}" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="${arch}" \
-              -DWOLFRAM_INSTALLATION="${PWD}/${sdk}"
+            # As in scripts/build-deps.sh, keep Homebrew's headers and libraries out, and check that they were.
+            unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+            cmake -S . -B "build/${{ matrix.system-id }}" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES="${arch}" -DWOLFRAM_INSTALLATION="${PWD}/${sdk}"
             cmake --build "build/${{ matrix.system-id }}" --parallel
+            scripts/check-headers.sh "build/${{ matrix.system-id }}"
             ;;
           Windows-x86-64)
             cmake -S . -B "build/${{ matrix.system-id }}" -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release \

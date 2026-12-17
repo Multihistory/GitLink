@@ -8,7 +8,8 @@
 # up the MSVC environment (vcvars64.bat), with Strawberry Perl installed.
 #
 # The libraries are installed to build/deps/<SystemID>. The sources are downloaded to build/downloads, and their
-# SHA-256 hashes are checked.
+# SHA-256 hashes are checked. On macOS, they're built with the headers of the SDK and of each other only, not those of
+# Homebrew, and scripts/check-headers.sh checks that they were (this needs CMake 3.23 or later).
 
 set -euo pipefail
 
@@ -89,6 +90,25 @@ Windows-x86-64)
   ;;
 esac
 
+if [[ "${systemID}" == MacOSX-* ]]; then
+  # Build with only the macOS SDK and what is built here, not with Homebrew's headers or libraries (in /usr/local on
+  # Intel Macs: on GitHub's Intel runners, libgit2 was compiled with Homebrew's libssh2.h). So ignore the search paths
+  # and flags of the environment, have pkg-config and CMake look only here, and put the headers built here first: as
+  # -I, they come before CPATH and the -isystem directories CMake adds. (CMAKE_C_FLAGS adds to the -arch and
+  # -mmacosx-version-min flags of CMAKE_OSX_ARCHITECTURES and CMAKE_OSX_DEPLOYMENT_TARGET.) checkHeaders then checks
+  # which headers the compiler used, in the dependency files that CMake's Makefile generator keeps.
+  unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS \
+    PKG_CONFIG_PATH
+  export PKG_CONFIG_LIBDIR="${prefix}/lib/pkgconfig"
+  cmakeArgs+=(-G "Unix Makefiles" -DCMAKE_IGNORE_PREFIX_PATH="/usr/local;/opt/homebrew"
+    -DCMAKE_C_FLAGS="-I${prefix}/include")
+fi
+
+# checkHeaders <build directory>...: on macOS, checks that nothing was compiled with Homebrew's headers.
+checkHeaders() {
+  if [[ "${systemID}" == MacOSX-* ]]; then "${repoRoot}/scripts/check-headers.sh" "$@"; fi
+}
+
 sha256() {
   if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d ' ' -f 1; else shasum -a 256 "$1" | cut -d ' ' -f 1; fi
 }
@@ -165,6 +185,7 @@ cmake -S "${sources}/libssh2" -B "${sources}/libssh2/build" "${cmakeArgs[@]}" \
   -DBUILD_EXAMPLES=OFF \
   -DBUILD_TESTING=OFF
 cmake --build "${sources}/libssh2/build" --parallel "${jobs}"
+checkHeaders "${sources}/libssh2/build"
 cmake --install "${sources}/libssh2/build"
 
 echo "=== libgit2 ${LIBGIT2_VERSION} for ${systemID}"
@@ -214,6 +235,13 @@ fi
 PKG_CONFIG_PATH="${prefix}/lib/pkgconfig" cmake -S "${sources}/libgit2" -B "${sources}/libgit2/build" \
   "${cmakeArgs[@]}" "${libgit2Args[@]}"
 cmake --build "${sources}/libgit2/build" --parallel "${jobs}"
+checkHeaders "${sources}/libgit2/build"
+# In particular, libgit2's SSH transport must have been compiled with the libssh2 built here.
+if [[ "${systemID}" == MacOSX-* ]] &&
+  ! grep -rF --include='*.d' "${prefix}/include/libssh2.h" "${sources}/libgit2/build" >/dev/null; then
+  echo "libgit2 wasn't compiled with ${prefix}/include/libssh2.h." >&2
+  exit 1
+fi
 cmake --install "${sources}/libgit2/build"
 
 cat >"${prefix}/versions.txt" <<EOF
