@@ -125,7 +125,7 @@ bool CheckoutManager::doCheckout(const GitTree& refTree)
 		return false;
 	}
 
-	if (!repo_.setHead(ref_.c_str()))
+	if (!repo_.setHead(ref_.c_str(), true))
 	{
 		// e.g., if .git/HEAD.lock exists. Restore the files of HEAD that were checked out above, and report the
 		// failure. With no paths, git_checkout_tree would force the whole working tree back to HEAD, losing any

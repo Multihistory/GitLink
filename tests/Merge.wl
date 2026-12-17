@@ -457,6 +457,47 @@ VerificationTest[
 ]
 
 
+(* The same for a checkout of a branch while HEAD is detached at its commit: the merge survived it. Detaching HEAD at the
+   commit of the branch that is checked out, or checking out that branch, doesn't end the merge: GitMerge does the former
+   to move the branch, after it has started the merge. *)
+VerificationTest[
+	withRepo[
+		Module[{c0, feature, c1, c2, gitFile},
+			gitFile[name_] := FileNameJoin[{$Repo["GitDirectory"], name}];
+			writeFile["f.txt", "f0"];
+			c0 = GitCommit[$Repo, "c0"];
+			feature = GitCommit[$Repo, "feature", tree[<|"f.txt" -> "f0", "b.txt" -> "b1"|>], {GitSHA[c0]}];
+			GitCreateBranch[$Repo, "feature", feature];
+			writeFile["f.txt", "f1"];
+			c1 = GitCommit[$Repo, "c1"];
+			GitCreateBranch[$Repo, "third", c1];
+			GitMerge[$Repo, "feature", "AllowCommit" -> False];
+			{
+				GitProperties[$Repo, "State"],
+				GitCheckoutReference[$Repo, "master"] === c1,
+				GitProperties[$Repo, "State"],
+				(* abandon the merge, and switch branches *)
+				GitReset[$Repo, "b.txt"];
+				DeleteFile[FileNameJoin[{$RepoDirectory, "b.txt"}]];
+				GitCheckoutReference[$Repo, GitSHA[c1]] === c1,
+				GitProperties[$Repo, "State"],
+				GitCheckoutReference[$Repo, "third"] === c1,
+				GitProperties[$Repo, "HeadBranch"],
+				GitProperties[$Repo, "State"],
+				FileExistsQ /@ gitFile /@ {"MERGE_HEAD", "MERGE_MODE"},
+				writeFile["t.txt", "t"];
+				c2 = GitCommit[$Repo, "c2"];
+				c2["Parents"] === {c1},
+				files[c2]
+			}
+		]]
+	,
+	{"Merge", True, "Merge", True, "Merge", True, "third", "None", {False, False}, True, <|"f.txt" -> "f1", "t.txt" -> "t"|>}
+	,
+	TestID -> "commits-merges-CheckoutFromDetachedHeadEndsMerge"
+]
+
+
 (* While a merge is in progress, merging into the checked-out branch is refused, as git does (the checkout of the result
    dropped it), but merging into another branch isn't. A forced checkout of another branch ends the merge, too. *)
 VerificationTest[

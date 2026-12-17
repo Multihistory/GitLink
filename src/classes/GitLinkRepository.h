@@ -51,8 +51,8 @@ public:
 
 	/// Points HEAD to refName (a branch, or else a commit, detached). If that moves HEAD to another commit or to
 	/// another branch, it cleans up a merge, cherry-pick or revert in progress, as git checkout does (see
-	/// cleanupOperationState).
-	bool setHead(const char* refName);
+	/// cleanupOperationState). For a checkout, so does a move from a detached HEAD to a branch at the same commit.
+	bool setHead(const char* refName, bool checkout = false);
 
 	/// Whether a merge, cherry-pick, revert, rebase or the like is in progress (git_repository_state, except for
 	/// a bisect, which other commands can run in).

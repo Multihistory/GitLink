@@ -306,12 +306,25 @@ namespace
 			git_error_clear();
 		}
 
-		/// Whether HEAD moved to another commit, or from one branch to another. (Moving between a branch and a
-		/// detached HEAD at the same commit isn't a switch: GitMerge and GitCommit do that to move the branch.)
-		bool switchedTo(const HeadPosition& other) const
+		bool sameCommit(const HeadPosition& other) const
 		{
-			if (hasCommit != other.hasCommit || (hasCommit && !git_oid_equal(&commit, &other.commit)))
+			return hasCommit == other.hasCommit && (!hasCommit || git_oid_equal(&commit, &other.commit));
+		}
+
+		/// Whether moving HEAD from here to other ends a merge (or the like) in progress.
+		///
+		/// A checkout (GitCheckoutReference) ends it, as git checkout does, unless HEAD stays at the same commit,
+		/// detached or on the same branch: GitMerge and GitCommit detach HEAD at the commit of its branch, to move
+		/// the branch, and GitMerge with "AllowCommit" -> False does that after it has started a merge.
+		///
+		/// Moving HEAD alone (GitSetHead) ends it when HEAD moves to another commit, or from one branch to another:
+		/// GitMerge and GitCommit move HEAD back from the detached commit to the branch with it.
+		bool endsOperation(const HeadPosition& other, bool checkout) const
+		{
+			if (!sameCommit(other))
 				return true;
+			if (checkout)
+				return !other.branch.empty() && branch != other.branch;
 			return !branch.empty() && !other.branch.empty() && branch != other.branch;
 		}
 	};
@@ -346,7 +359,7 @@ void GitLinkRepository::cleanupOperationState() const
 	}
 }
 
-bool GitLinkRepository::setHead(const char* refName)
+bool GitLinkRepository::setHead(const char* refName, bool checkout)
 {
 	git_reference* reference = NULL;
 	if (!isValid())
@@ -379,7 +392,7 @@ bool GitLinkRepository::setHead(const char* refName)
 
 	// A merge (or the like) left in progress would otherwise be concluded by the next commit on the new branch,
 	// which would get the merged heads as parents.
-	if (errorCode() == NULL && oldHead.switchedTo(HeadPosition(repo_)))
+	if (errorCode() == NULL && oldHead.endsOperation(HeadPosition(repo_), checkout))
 		cleanupOperationState();
 	return errorCode() == NULL;
 }
