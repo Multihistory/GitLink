@@ -88,7 +88,7 @@ Windows-x86-64)
     grep -viE '^(ml64i[0-9]+\.dll|kernel32|user32|advapi32|ole32|rpcrt4|crypt32|winhttp|secur32|ws2_32|bcrypt|shlwapi|gdi32)(\.dll)?$' ||
     true)"
   [[ -z "${unexpectedDependencies}" ]] || fail "unexpected dependencies (the C runtime must be static): ${unexpectedDependencies//$'\n'/ }"
-  checkExports "$(dumpbin //EXPORTS "${library}" | awk '$1 ~ /^[0-9]+$/ && NF >= 4 {print $4}' | tr -d '\r')"
+  checkExports "$(dumpbin //EXPORTS "${library}" | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9A-F]+$/ && $3 ~ /^[0-9A-F]+$/ && NF >= 4 {print $4}' | tr -d '\r')"
   ;;
 *)
   fail "unsupported SystemID ${systemID}"

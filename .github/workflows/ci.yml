@@ -47,9 +47,10 @@ jobs:
         with:
           arch: x64
 
+      # The caches are saved right after they're built, so that a later failing step doesn't throw them away.
       - name: Restore dependencies
         id: deps-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: build/deps/${{ matrix.system-id }}
           key: deps-${{ matrix.system-id }}-${{ matrix.runner }}-${{ hashFiles('scripts/build-deps.sh') }}
@@ -67,9 +68,16 @@ jobs:
             scripts/build-deps.sh "${{ matrix.system-id }}"
           fi
 
+      - name: Save dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: build/deps/${{ matrix.system-id }}
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
       - name: Restore Wolfram SDK
         id: sdk-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: build/wolfram-sdk/${{ matrix.system-id }}
           key: wolfram-sdk-${{ matrix.system-id }}-${{ env.WOLFRAM_SDK_VERSION }}-${{ hashFiles('scripts/get-wolfram-sdk.sh') }}
@@ -77,6 +85,13 @@ jobs:
       - name: Get Wolfram SDK
         if: steps.sdk-cache.outputs.cache-hit != 'true'
         run: scripts/get-wolfram-sdk.sh "${{ matrix.system-id }}" "build/wolfram-sdk/${{ matrix.system-id }}" "${WOLFRAM_SDK_VERSION}"
+
+      - name: Save Wolfram SDK
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: build/wolfram-sdk/${{ matrix.system-id }}
+          key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
 
       - name: Build GitLink
         run: |
