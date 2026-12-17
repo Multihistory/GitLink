@@ -145,15 +145,26 @@ unpack() {
   tar -xzf "${downloads}/$1" -C "${sources}/$2" --strip-components 1 "${@:3}"
 }
 
-# checkLicense <directory> <license file> <copy>: checks that ThirdPartyLicenses/<copy>, which pack-paclet.sh puts
-# into the paclet, is the license of the unpacked sources, so that it's updated with them.
+# checkLicense <copy> <command>...: checks that ThirdPartyLicenses/<copy>, which pack-paclet.sh puts into the paclet,
+# is what the command prints for the unpacked sources (a license file, or the notices in their source files), so
+# that it's updated with them.
 checkLicense() {
-  local license="${sources}/$1/$2" copy="${repoRoot}/ThirdPartyLicenses/$3"
-  if [[ ! -f "${copy}" ]] || ! cmp -s <(tr -d '\r' <"${license}") <(tr -d '\r' <"${copy}"); then
-    echo "ThirdPartyLicenses/$3 isn't the $2 of the $1 sources. Copy it there, as the paclet must include it." >&2
+  local copy="${repoRoot}/ThirdPartyLicenses/$1"
+  shift
+  if [[ ! -f "${copy}" ]] || ! cmp -s <("$@" | tr -d '\r') <(tr -d '\r' <"${copy}"); then
+    echo "${copy#"${repoRoot}/"} doesn't match the sources: update it with the output of $*, as the paclet must" \
+      "include it." >&2
     exit 1
   fi
 }
+
+# ThirdPartyLicenses/README.md, which the paclet includes, names the versions.
+for dependency in "libgit2 ${LIBGIT2_VERSION}" "libssh2 ${LIBSSH2_VERSION}" "OpenSSL ${OPENSSL_VERSION}"; do
+  if ! grep -qF "**${dependency}**" "${repoRoot}/ThirdPartyLicenses/README.md"; then
+    echo "ThirdPartyLicenses/README.md doesn't name ${dependency}: update it." >&2
+    exit 1
+  fi
+done
 
 rm -rf "${prefix:?}"
 mkdir -p "${prefix}" "${sources}"
@@ -162,7 +173,7 @@ echo "=== OpenSSL ${OPENSSL_VERSION} for ${systemID}"
 fetch "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" \
   "openssl-${OPENSSL_VERSION}.tar.gz" "${OPENSSL_SHA256}"
 unpack "openssl-${OPENSSL_VERSION}.tar.gz" openssl
-checkLicense openssl LICENSE.txt OpenSSL.txt
+checkLicense OpenSSL.txt cat "${sources}/openssl/LICENSE.txt"
 (
   cd "${sources}/openssl"
   # no-autoload-config: GitLink's OpenSSL never reads an openssl.cnf, which could load other code (and whose
@@ -190,7 +201,8 @@ echo "=== libssh2 ${LIBSSH2_VERSION} for ${systemID}"
 fetch "https://github.com/libssh2/libssh2/releases/download/libssh2-${LIBSSH2_VERSION}/libssh2-${LIBSSH2_VERSION}.tar.gz" \
   "libssh2-${LIBSSH2_VERSION}.tar.gz" "${LIBSSH2_SHA256}"
 unpack "libssh2-${LIBSSH2_VERSION}.tar.gz" libssh2
-checkLicense libssh2 COPYING libssh2.txt
+checkLicense libssh2.txt cat "${sources}/libssh2/COPYING"
+checkLicense libssh2-notices.txt "${repoRoot}/scripts/collect-notices.sh" "${sources}/libssh2" src
 cmake -S "${sources}/libssh2" -B "${sources}/libssh2/build" "${cmakeArgs[@]}" \
   -DBUILD_STATIC_LIBS=ON \
   -DCRYPTO_BACKEND=OpenSSL \
@@ -209,9 +221,11 @@ fetch "https://github.com/libgit2/libgit2/archive/refs/tags/v${LIBGIT2_VERSION}.
   "libgit2-${LIBGIT2_VERSION}.tar.gz" "${LIBGIT2_SHA256}"
 # Skip the tests, which have symbolic links that Git Bash can't create on Windows.
 unpack "libgit2-${LIBGIT2_VERSION}.tar.gz" libgit2 --exclude '*/tests'
-checkLicense libgit2 COPYING libgit2.txt
+checkLicense libgit2.txt cat "${sources}/libgit2/COPYING"
+checkLicense libgit2-xdiff-notices.txt "${repoRoot}/scripts/collect-notices.sh" "${sources}/libgit2" deps/xdiff
 # Fix a libgit2 bug: fetching over the local transport fails with "object is not a committish" when the fetching
-# repository has a tag that points to a tree or blob, because the check compares the error code to an error class.
+# repository has a ref to a tree or blob (or a tag of one) that the remote also has, because the check compares the
+# error code to an error class. (ThirdPartyLicenses/README.md lists the changes made to libgit2.)
 sed -i.orig 's/if (error == GIT_ENOTFOUND || error == GIT_ERROR_INVALID) {/if (error == GIT_ENOTFOUND || error == GIT_EPEEL || error == GIT_EINVALIDSPEC) {/' \
   "${sources}/libgit2/src/libgit2/transports/local.c"
 if ! grep -q 'error == GIT_EPEEL || error == GIT_EINVALIDSPEC' "${sources}/libgit2/src/libgit2/transports/local.c"; then

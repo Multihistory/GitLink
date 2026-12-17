@@ -9,8 +9,8 @@ This work is licensed under a [Creative Commons Attribution-NonCommercial 4.0 In
 
 ---
 
-This repository, [Multihistory/GitLink](https://github.com/Multihistory/GitLink), is a modified version of GitLink: a fork of [WolframResearch/GitLink](https://github.com/WolframResearch/GitLink), changed as described in [CHANGELOG.md](CHANGELOG.md) and in its commit history. It's maintained by Multihistory, which isn't affiliated with, sponsored by or endorsed by Wolfram Research, Inc.
+This version of GitLink, from [Multihistory/GitLink](https://github.com/Multihistory/GitLink), is a modified version: a fork of [WolframResearch/GitLink](https://github.com/WolframResearch/GitLink), changed as described in its [CHANGELOG.md](https://github.com/Multihistory/GitLink/blob/master/CHANGELOG.md) and its commit history. The fork is maintained by Multihistory, which isn't affiliated with, sponsored by or endorsed by Wolfram Research, Inc.
 
-The GitLink library includes libgit2, libssh2 and OpenSSL, which keep their own licenses: see [ThirdPartyLicenses](ThirdPartyLicenses).
+The GitLink library includes libgit2, libssh2 and OpenSSL, which keep their own licenses: see the ThirdPartyLicenses directory next to this file ([on GitHub](https://github.com/Multihistory/GitLink/tree/master/ThirdPartyLicenses)).
 
 Wolfram, Mathematica and Wolfram Language are trademarks of Wolfram Research, Inc.

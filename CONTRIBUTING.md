@@ -35,4 +35,4 @@ When reporting issues, always include:
 
 ## Pull requests
 
-[HowToBuild.md](HowToBuild.md) describes how to build and test GitLink. CI builds and tests every pull request.
+[HowToBuild.md](HowToBuild.md) describes how to build and test GitLink. CI builds GitLink for every pull request. It runs the tests only on Linux, and not for pull requests from forks, which don't get the Wolfram Engine activation keys, so please run them yourself too.

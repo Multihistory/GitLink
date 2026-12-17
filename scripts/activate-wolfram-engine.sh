@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 
 # Activates the Wolfram Engine with an activation key from WOLFRAM_ACTIVATION_KEYS, separated by spaces. A key may not
-# activate every image (on CircleCI, each of SetReplace's two keys activates only one of its images), so try the keys
-# in turn.
+# activate every image or machine, so try the keys in turn.
 # Activation is flaky, so try up to 3 times. Don't trace this script with set -x, as it would print the keys.
-# (The same as in https://github.com/maxitg/SetReplace.)
+# (Based on https://github.com/maxitg/SetReplace.)
 
 read -r -a keys <<<"${WOLFRAM_ACTIVATION_KEYS}"
 if [[ ${#keys[@]} -eq 0 ]]; then
