@@ -77,8 +77,6 @@ EXTERN_C DLLEXPORT void WolframLibrary_uninitialize(WolframLibraryData libData)
 {
 	// Close the cached repositories while libgit2 is still initialized (their pack files are mapped through it),
 	// rather than leaking them, with their open files, and leaving dangling ones for a reinitialized library.
-	for (auto& keyAndRepo : ManagedRepoMap)
-		git_repository_free(keyAndRepo.second);
 	ManagedRepoMap.clear();
 	git_libgit2_shutdown();
 }

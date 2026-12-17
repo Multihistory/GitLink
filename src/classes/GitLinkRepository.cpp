@@ -77,11 +77,16 @@ GitLinkRepository::GitLinkRepository(git_repository* repo, WolframLibraryData li
 	, committer_(NULL)
 	, key_(PathString(git_repository_path(repo)).native())
 {
-	// e.g., GitClone first runs GitInit in the directory, then deletes that repo and clones into it
+	// e.g., GitClone first runs GitInit in the directory, then deletes that repo and clones into it. The cache
+	// lets go of the old repo, which is freed once nothing uses it anymore.
 	auto it = ManagedRepoMap.find(key_);
-	if (it != ManagedRepoMap.end() && it->second != repo_)
-		git_repository_free(it->second);
-	ManagedRepoMap[key_] = repo_;
+	if (it != ManagedRepoMap.end() && it->second.get() == repo_)
+		ref_ = it->second;
+	else
+	{
+		ref_ = SharedRepo(repo_, git_repository_free);
+		ManagedRepoMap[key_] = ref_;
+	}
 	if (!isValid())
 		setError(Message::BadRepo);
 }
@@ -89,10 +94,9 @@ GitLinkRepository::GitLinkRepository(git_repository* repo, WolframLibraryData li
 
 GitLinkRepository::~GitLinkRepository()
 {
+	// before ref_ lets go of the repo
 	if (revWalker_)
 		git_revwalk_free(revWalker_);
-	if (key_.empty() && repo_ != NULL)
-		git_repository_free(repo_);
 	delete committer_;
 }
 
@@ -121,7 +125,7 @@ void GitLinkRepository::openCachedRepo_()
 	auto it = ManagedRepoMap.find(key_);
 	int err = 0;
 	if (it != ManagedRepoMap.end())
-		repo_ = it->second;
+		ref_ = it->second;
 	else if ((err = git_repository_open(&repo_, key_.c_str())) == 0)
 	{
 		key_ = PathString(git_repository_path(repo_)).native();
@@ -129,10 +133,13 @@ void GitLinkRepository::openCachedRepo_()
 		if (it != ManagedRepoMap.end())
 		{
 			git_repository_free(repo_);
-			repo_ = ManagedRepoMap[key_];
+			ref_ = it->second;
 		}
 		else
-			ManagedRepoMap[key_] = repo_;
+		{
+			ref_ = SharedRepo(repo_, git_repository_free);
+			ManagedRepoMap[key_] = ref_;
+		}
 	}
 	else
 	{
@@ -140,9 +147,9 @@ void GitLinkRepository::openCachedRepo_()
 		if (err == GIT_EOWNER)
 			setError(NotOwnerMessage, key_.c_str());
 		git_repository_free(repo_);
-		repo_ = NULL;
 		key_ = std::string();
-	}			
+	}
+	repo_ = ref_.get();
 }
 
 bool GitLinkRepository::fetch(WolframLibraryData libData, const char* remoteName, const char* privateKeyFile, const MLExpr& prune, const MLExpr& downloadTags)

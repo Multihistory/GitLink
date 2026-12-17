@@ -9,6 +9,8 @@
 #ifndef GitLinkRepository_h_
 #define GitLinkRepository_h_ 1
 
+#include <memory>
+
 #include "GitLinkSuperClass.h"
 #include "MLExpr.h"
  
@@ -26,7 +28,7 @@ public:
 	{ };
 
 	/// For newly created git_repositories which don't have don't have
-	/// an in-kernel instance, yet
+	/// an in-kernel instance, yet. The object (and the cache) takes ownership of repo.
 	GitLinkRepository(git_repository* repo, WolframLibraryData libData);
 
 	~GitLinkRepository();
@@ -34,6 +36,7 @@ public:
 	bool isValid() const { return repo_ != NULL; };
 
 	std::string key() const { return key_; };
+	/// Removes the repo from the cache (GitClose). It stays open until every object that uses it is gone.
 	void unsetKey();
 
 	git_repository* repo() const { return repo_; };
@@ -62,7 +65,10 @@ public:
 	GitLinkRepository& operator=(const GitLinkRepository&) = delete;
 
 private:
+	// repo_ is the repository that ref_ holds: the object keeps it open as long as it exists, even if it is
+	// removed from the cache meanwhile (see ManagedRepoMap).
 	git_repository* repo_;
+	std::shared_ptr<git_repository> ref_;
 	mutable Signature* committer_;
 	std::string key_;
 	mutable git_revwalk* revWalker_ = NULL;

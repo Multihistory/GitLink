@@ -233,6 +233,28 @@ VerificationTest[
 ]
 
 
+(* A conflict function may open and close the repo being merged: GitClose used to free the repo while the merge was still
+   using it, which crashed the kernel or read freed memory. *)
+VerificationTest[
+	withRepo[
+		Module[{base, ours, theirs, resolve, merged},
+			base = commit[<|"a" -> "a0", "b" -> "b0", "c" -> "c0"|>, {}];
+			ours = commit[<|"a" -> "aO", "b" -> "bO", "c" -> "cO"|>, {base}];
+			theirs = commit[<|"a" -> "aT", "b" -> "bT", "c" -> "cT"|>, {base}];
+			resolve[conflict_] := Module[{r = GitOpen[$RepoDirectory], blob},
+				blob = GitWriteBlob[conflict["Repo"], "resolved " <> conflict["OurFileName"]];
+				GitClose[r];
+				<|"Blob" -> blob, "FileName" -> conflict["OurFileName"]|>];
+			merged = GitMerge[$Repo, {ours, theirs}, None, "ConflictFunctions" -> <|"*" -> resolve|>];
+			{files[merged], merged["Parents"] === {ours, theirs}}
+		], "Bare" -> True]
+	,
+	{<|"a" -> "resolved a", "b" -> "resolved b", "c" -> "resolved c"|>, True}
+	,
+	TestID -> "commits-merges-ConflictFunctionClosesRepo"
+]
+
+
 (* ::Subsection:: *)
 (*MergeStrategy*)
 
