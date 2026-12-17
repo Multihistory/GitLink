@@ -18,8 +18,14 @@ public:
 	virtual ~GitTree();
 
 	void write(MLINK lnk) const;
-	void writeContents(MLINK lnk, int depth) const;
+	/// Writes the list of entries, expanding subtrees up to the given depth, and returns true.
+	/// If the tree can't be read completely, writes nothing and returns false.
+	bool writeContents(MLINK lnk, int depth) const;
 
+	/// Puts the paths which differ between the two trees into paths. Returns false (with paths empty)
+	/// if one of the trees can't be read completely.
+	bool getDiffPaths(const GitTree& theirTree, PathSet& paths) const;
+	/// Like the above, but gives an empty set if one of the trees can't be read.
 	PathSet getDiffPaths(const GitTree& theirTree) const;
 
 	int resetIndexToTreeEntry(git_index* index, const char* filename) const;
