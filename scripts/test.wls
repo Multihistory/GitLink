@@ -80,8 +80,11 @@ $testFiles = If[$testNames === {},
 ];
 
 $failed = 0;
-$scratchDirectories = {$testHome};
-Do[
+(* The tests make their repos in fixed directories under $TemporaryDirectory, so give each run a $TemporaryDirectory of
+   its own, so that runs at the same time (in different Wolfram versions, say) don't share them. *)
+$runDirectory = CreateDirectory[];
+$scratchDirectories = {$testHome, $runDirectory};
+Block[{$TemporaryDirectory = $runDirectory}, Do[
   Print["\n=== ", FileBaseName[file]];
   (* Run each file in an empty directory, so that it can't change the checkout. *)
   AppendTo[$scratchDirectories, CreateDirectory[]];
@@ -104,7 +107,7 @@ Do[
   Print[FileBaseName[file], ": ", report["TestsSucceededCount"], " passed, ", report["TestsFailedCount"], " failed"];
   $failed += report["TestsFailedCount"];
   If[Length[results] == 0, Print["FAILED: no tests ran"]; $failed++],
-  {file, $testFiles}];
+  {file, $testFiles}]];
 
 (* Remove the directories the tests ran in. *)
 Quiet[DeleteDirectory[#, DeleteContents -> True]& /@ $scratchDirectories];
