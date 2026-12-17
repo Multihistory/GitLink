@@ -165,6 +165,21 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*As before, git refuses a forced push to a GitInit repo, e.g., a bare one used as a remote: receive.denyNonFastforwards is set (libgit2 sets it only in a shared repo).*)
+
+
+VerificationTest[
+	repo = newRepo["init-deny-non-fast-forwards"];
+	bareRepo = newRepo["init-deny-non-fast-forwards-bare", "Bare" -> True];
+	StringContainsQ[Import[gitFile[#, "config"], "Text"], RegularExpression["(?i)denynonfastforwards\\s*=\\s*true"]]& /@ {repo, bareRepo}
+	,
+	{True, True}
+	,
+	TestID->"index-init-deny-non-fast-forwards"
+]
+
+
 GitClose /@ DeleteDuplicates[$indexTestRepos];
 Quiet[DeleteDirectory[$IndexTestRoot, DeleteContents->True]];
 

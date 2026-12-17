@@ -274,6 +274,18 @@ EXTERN_C DLLEXPORT int GitInit(WolframLibraryData libData, MLINK lnk)
 
 	git_error_clear();
 	int err = git_repository_init_ext(&repo, repoPath, &options);
+
+	// GIT_REPOSITORY_INIT_SHARED_GROUP also set receive.denyNonFastforwards, so that git push --force to a GitInit
+	// repo (e.g., a bare one shared as a remote) was refused: keep that.
+	git_config* config = NULL;
+	if (err == 0 && (git_repository_config(&config, repo) != 0 ||
+		git_config_set_bool(config, "receive.denyNonFastforwards", 1) != 0))
+	{
+		git_repository_free(repo);
+		err = -1;
+	}
+	git_config_free(config);
+
 	switch (err)
 	{
 		case 0:
