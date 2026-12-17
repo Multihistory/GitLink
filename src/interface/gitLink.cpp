@@ -75,7 +75,19 @@ EXTERN_C DLLEXPORT int WolframLibrary_initialize(WolframLibraryData libData)
 /* Uninitialize Library */
 EXTERN_C DLLEXPORT void WolframLibrary_uninitialize(WolframLibraryData libData)
 {
+	// Close the cached repositories while libgit2 is still initialized (their pack files are mapped through it),
+	// rather than leaking them, with their open files, and leaving dangling ones for a reinitialized library.
+	for (auto& keyAndRepo : ManagedRepoMap)
+		git_repository_free(keyAndRepo.second);
+	ManagedRepoMap.clear();
 	git_libgit2_shutdown();
+}
+
+/* Puts the path that git_libgit2_opts() returned in buf, or $Failed if it failed (err != 0), and disposes of buf. */
+static void putOptionPath(MLHelper& helper, const char* key, int err, git_buf* buf)
+{
+	helper.putRule(key, (err == 0) ? buf->ptr : (const char*)NULL);
+	git_buf_dispose(buf);
 }
 
 EXTERN_C DLLEXPORT int GitLibraryInformation(WolframLibraryData libData, MLINK lnk)
@@ -90,9 +102,9 @@ EXTERN_C DLLEXPORT int GitLibraryInformation(WolframLibraryData libData, MLINK l
 	git_libgit2_version(&major, &minor, &rev);
 	std::ostringstream verString;
 	verString << major << "." << minor << "." << rev;
-	double versionNumber = minor;
-	while (versionNumber > 1) versionNumber /= 10.;
-	versionNumber += major;
+	// major.minor with two digits for the minor version (as libgit2 0.28 gave 0.28), so that later versions give
+	// larger numbers: 1.9 is 1.09 and 1.10 is 1.10.
+	double versionNumber = major + minor / 100.;
 
 	helper.putRule("VersionString", verString.str());
 	helper.putRule("VersionNumber", versionNumber);
@@ -118,29 +130,19 @@ EXTERN_C DLLEXPORT int GitLibraryInformation(WolframLibraryData libData, MLINK l
 	git_libgit2_opts(GIT_OPT_GET_MWINDOW_MAPPED_LIMIT, &size);
 	helper.putRule("MemoryMapTotalLimit"); helper.putMint(size);
 
-	git_buf buf = GIT_BUF_INIT_CONST(NULL, 0);
-	git_libgit2_opts(GIT_OPT_GET_SEARCH_PATH, GIT_CONFIG_LEVEL_SYSTEM, &buf);
-	helper.putRule("SystemConfigSearchPath", buf.ptr);
-	git_buf_free(&buf);
-
-	buf = GIT_BUF_INIT_CONST(NULL, 0);
-	git_libgit2_opts(GIT_OPT_GET_SEARCH_PATH, GIT_CONFIG_LEVEL_GLOBAL, &buf);
-	helper.putRule("GlobalConfigSearchPath", buf.ptr);
-	git_buf_free(&buf);
-
-	buf = GIT_BUF_INIT_CONST(NULL, 0);
-	git_libgit2_opts(GIT_OPT_GET_SEARCH_PATH, GIT_CONFIG_LEVEL_XDG, &buf);
-	helper.putRule("XdgConfigSearchPath", buf.ptr);
-	git_buf_free(&buf);
+	git_buf buf = GIT_BUF_INIT;
+	putOptionPath(helper, "SystemConfigSearchPath",
+		git_libgit2_opts(GIT_OPT_GET_SEARCH_PATH, GIT_CONFIG_LEVEL_SYSTEM, &buf), &buf);
+	putOptionPath(helper, "GlobalConfigSearchPath",
+		git_libgit2_opts(GIT_OPT_GET_SEARCH_PATH, GIT_CONFIG_LEVEL_GLOBAL, &buf), &buf);
+	putOptionPath(helper, "XdgConfigSearchPath",
+		git_libgit2_opts(GIT_OPT_GET_SEARCH_PATH, GIT_CONFIG_LEVEL_XDG, &buf), &buf);
 
 	git_libgit2_opts(GIT_OPT_GET_CACHED_MEMORY, &size, &size2);
 	helper.putRule("MemoryCacheInUse"); helper.putMint(size);
 	helper.putRule("MemoryCacheLimit"); helper.putMint(size2);
 
-	buf = GIT_BUF_INIT_CONST(NULL, 0);
-	git_libgit2_opts(GIT_OPT_GET_TEMPLATE_PATH, &buf);
-	helper.putRule("DefaultTemplatePath", buf.ptr);
-	git_buf_free(&buf);
+	putOptionPath(helper, "DefaultTemplatePath", git_libgit2_opts(GIT_OPT_GET_TEMPLATE_PATH, &buf), &buf);
 
 #if DEBUG
 	const char* debugBuild = "True";
