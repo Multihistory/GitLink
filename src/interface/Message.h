@@ -42,7 +42,6 @@ namespace Message
 	extern const char* CheckoutConflict;
 	extern const char* BadFormat;
 	extern const char* InvalidArguments;
-	extern const char* NotOwner;
 }
 #endif // Message_h_
 

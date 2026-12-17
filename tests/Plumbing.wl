@@ -183,17 +183,21 @@ VerificationTest[
 
 
 (* ::Text:: *)
-(*A failure to create a remote gives libgit2's reason*)
+(*A failure to create a remote gives libgit2's reason, rather than leaving the message's `1` unfilled*)
 
 
 VerificationTest[
-	Module[{dir = plumbingRepoCopy["plumbingDuplicateRemoteRepo"], repo, result},
+	Module[{dir = plumbingRepoCopy["plumbingDuplicateRemoteRepo"], repo, messageFile, stream, result, messages},
 		repo = GitOpen[dir];
-		result = GitAddRemote[repo, "test", "x"]; (* testrepo has a remote "test" *)
+		messageFile = FileNameJoin[{$PlumbingDirectory, "plumbingDuplicateRemoteMessages.txt"}];
+		stream = OpenWrite[messageFile, FormatType -> OutputForm, PageWidth -> Infinity];
+		result = Block[{$Messages = {stream}}, GitAddRemote[repo, "test", "x"]]; (* testrepo has a remote "test" *)
+		Close[stream];
+		messages = ReadString[messageFile];
 		GitClose[repo];
-		result
+		{result, StringContainsQ[messages, "already exists"], StringFreeQ[messages, "`1`"]}
 	],
-	$Failed,
+	{$Failed, True, True},
 	{GitAddRemote::gitoperationfailed},
 	TestID -> "Plumbing-DuplicateRemote"
 ]
