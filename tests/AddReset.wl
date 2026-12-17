@@ -103,7 +103,7 @@ VerificationTest[
 	{
 		Sort[GitReset[$Repo, "newdir"]] === Sort[filelist]
 		, Values@GitStatus[$Repo, "RecurseUntrackedDirectories" -> True][[{"New","IndexNew"}]] === {Sort[filelist],{}}
-		, Values@GitStatus[$Repo][[{"New","IndexNew"}]] === {{"newdir/"},{}}
+		, Values@GitStatus[$Repo][[{"New","IndexNew"}]] === {{"newdir" <> $PathnameSeparator},{}}
 	}
 	,
 	{True, True, True}

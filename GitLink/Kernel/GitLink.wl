@@ -10,6 +10,13 @@
 
 BeginPackage["GitLink`"];
 
+(* Before $GitCredentialsFile was exported, setting it before loading GitLink created Global`$GitCredentialsFile. Take
+   over its value, and remove it before GitLink`$GitCredentialsFile is created, which would otherwise give a shdw
+   message. *)
+If[NameQ["Global`$GitCredentialsFile"],
+	GitLink`Private`$globalCredentialsFile = Symbol["Global`$GitCredentialsFile"];
+	Quiet[Remove["Global`$GitCredentialsFile"]]];
+
 
 $GitLibraryPath;
 $GitLibraryInformation;
@@ -135,7 +142,10 @@ Block[{path, libraryDirectories, $LibraryPath = $LibraryPath, libname, libfile},
 			Return[$Failed]];
 
 		$GitLibrary = path;
-		If[!StringQ[$GitCredentialsFile], $GitCredentialsFile = Automatic];
+		If[!StringQ[$GitCredentialsFile],
+			$GitCredentialsFile = If[StringQ[$globalCredentialsFile], $globalCredentialsFile, Automatic]];
+		(* A Global`$GitCredentialsFile is taken over only once, not again when $GitCredentialsFile was reset. *)
+		Clear[$globalCredentialsFile];
 
 		GL`GitLibraryInformation = glFunctionLoad[False, "GitLibraryInformation", LinkObject, LinkObject];
 
@@ -760,17 +770,51 @@ GitPush[repo_GitRepo, remote_String, branch_String, OptionsPattern[]] :=
 
 
 (* Paths (and path specs) are relative to the working directory of the repo. Make an absolute path in the working
-   directory relative to it, and leave any other path alone. *)
-repoRelativePath[repo_GitRepo, path_String] :=
-	Module[{workingDirectory = repo["WorkingDirectory"], expanded, prefix},
+   directory relative to it, and leave any other path alone. libgit2 gives the working directory with symbolic links
+   resolved (e.g. /private/tmp/repo for /tmp/repo on macOS), so if the path isn't in it as given, compare the paths
+   with symbolic links resolved too: those in its directory, and then, for a directory, all of them (a symbolic link
+   to the working directory). An absolute path outside the working directory can't match anything, which head
+   (GitAdd or GitReset) says. *)
+repoRelativePath[repo_GitRepo, path_String, head_Symbol] :=
+	Module[{workingDirectory = repo["WorkingDirectory"], resolvedWorkingDirectory, relative},
 		If[!StringQ[workingDirectory] || !absolutePathQ[path], Return[path]];
-		expanded = ExpandFileName[path];
-		prefix = StringTrim[ExpandFileName[workingDirectory], $PathnameSeparator | "/" ~~ EndOfString] <> $PathnameSeparator;
+		relative = pathRelativeToDirectory[ExpandFileName[path], ExpandFileName[workingDirectory]];
+		If[relative === None,
+			resolvedWorkingDirectory = Replace[Quiet[AbsoluteFileName[workingDirectory]],
+				Except[_String] :> ExpandFileName[workingDirectory]];
+			relative = pathRelativeToDirectory[resolveDirectoryLinks[path], resolvedWorkingDirectory];
+			If[relative === None && DirectoryQ[path],
+				relative = Replace[Quiet[AbsoluteFileName[path]], {
+					resolved_String :> pathRelativeToDirectory[resolved, resolvedWorkingDirectory],
+					_ -> None}]]];
+		If[relative === None,
+			Message[head::outsiderepo, path, workingDirectory]; path,
+			relative]
+	];
+
+(* "*" for the directory itself, the path relative to the directory if it is in it, and otherwise None. *)
+pathRelativeToDirectory[path_String, directory_String] :=
+	With[{prefix = StringTrim[directory, $PathnameSeparator | "/" ~~ EndOfString] <> $PathnameSeparator,
+			trimmed = StringTrim[path, ($PathnameSeparator | "/") .. ~~ EndOfString] <> $PathnameSeparator,
+			ignoreCase = $OperatingSystem =!= "Unix"},
 		Which[
-			expanded <> $PathnameSeparator === prefix, "*",
-			StringStartsQ[expanded, prefix, IgnoreCase -> ($OperatingSystem =!= "Unix")], StringDrop[expanded, StringLength[prefix]],
-			True, path
+			StringLength[trimmed] == StringLength[prefix] && StringStartsQ[trimmed, prefix, IgnoreCase -> ignoreCase], "*",
+			StringStartsQ[path, prefix, IgnoreCase -> ignoreCase], StringDrop[path, StringLength[prefix]],
+			True, None
 		]
+	];
+
+(* The path with the symbolic links in its directory resolved, but not one in its last component, which may be a
+   symbolic link in the repo. Only the part of the directory which exists can be resolved (a deleted file's directory
+   may be deleted too). AbsoluteFileName would issue a message for a path which doesn't exist. *)
+resolveDirectoryLinks[path_String] :=
+	Module[{expanded = ExpandFileName[path], directory, rest = {}, resolved},
+		directory = DirectoryName[expanded];
+		While[directory =!= "" && !DirectoryQ[directory],
+			PrependTo[rest, FileNameTake[directory]];
+			directory = DirectoryName[directory]];
+		resolved = If[directory === "", $Failed, Quiet[AbsoluteFileName[directory]]];
+		If[StringQ[resolved], FileNameJoin[Join[{resolved}, rest, {FileNameTake[expanded]}]], expanded]
 	];
 
 absolutePathQ[path_String] := StringMatchQ[path, ("/" | "~" | "\\\\" | (LetterCharacter ~~ ":" ~~ ("\\" | "/"))) ~~ ___];
@@ -780,7 +824,7 @@ Options[GitAdd] = {"Force"->False};
 
 (* returns True/False, sets the branch on the given commit *)
 GitAdd[repo_GitRepo, path_String, OptionsPattern[]] :=
-	GL`GitAddRemovePath[repo["GitDirectory"], repoRelativePath[repo, path], "GitAdd", OptionValue["Force"]];
+	GL`GitAddRemovePath[repo["GitDirectory"], repoRelativePath[repo, path, GitAdd], "GitAdd", OptionValue["Force"]];
 GitAdd[repo_GitRepo, All, opts:OptionsPattern[]] := GitAdd[repo, "*", opts]
 GitAdd[repo_GitRepo, paths:{___String}, opts:OptionsPattern[]] :=
 	Flatten[GitAdd[repo, #, opts]& /@ paths]
@@ -790,7 +834,7 @@ Options[GitReset] = {};
 
 (* returns True/False, sets the branch on the given commit *)
 GitReset[repo_GitRepo, path_String, OptionsPattern[]] :=
-	GL`GitAddRemovePath[repo["GitDirectory"], repoRelativePath[repo, path], "GitReset", False];
+	GL`GitAddRemovePath[repo["GitDirectory"], repoRelativePath[repo, path, GitReset], "GitReset", False];
 GitReset[repo_GitRepo, All, opts:OptionsPattern[]] := GitReset[repo, "*", opts]
 GitReset[repo_GitRepo, paths:{___String}, opts:OptionsPattern[]] :=
 	Flatten[GitReset[repo, #, opts]& /@ paths]
@@ -952,7 +996,9 @@ Module[{props = GitProperties[repo], localBranches, remoteBranches, remotes},
 	remoteBranches = Replace[OptionValue["UpstreamBranch"], {s_String :> {s}, _ :> props["RemoteBranches"]}];
 	remotes = Replace[OptionValue["UpstreamRemote"], {s_String :> {s}, _ :> Keys[props["Remotes"]]}];
 
-	If[!MemberQ[localBranches, refName],
+	(* A ref which isn't a local branch may be a remote branch to track, but HEAD is not: it would match the symbolic
+	   ref origin/HEAD, which clones have. *)
+	If[refName =!= "HEAD" && !MemberQ[localBranches, refName],
 		remoteBranches = Cases[remoteBranches, Alternatives @@ (# <> "/" <> refName &)/@ remotes];
 		If[MatchQ[remoteBranches, {__String}],
 			GitCreateBranch[repo, refName, First[remoteBranches], "UpstreamBranch" -> Automatic]
@@ -1289,16 +1335,21 @@ Catch[Module[{ancestor, our, their, repo, merged, notebookSignedQ},
 	If[Not[conflict["OurFileName"] === conflict["TheirFileName"] === conflict["AncestorFileName"]],
 		Message[handleConflicts::invassoc]; Throw[$Failed, conflictHandler]];
 
+	{ancestor, our, their} = GitReadBlob[#, "String"]& /@ {ancestor, our, their};
+	If[MemberQ[{ancestor, our, their}, Except[_String]],
+		Message[handleConflicts::gitreadbloberr]; Throw[$Failed, conflictHandler]];
+
 	(* If any of the notebook files are signed, don't attempt the merge *)
 	notebookSignedQ[str_String] :=
 		StringLength[str] > 300 && StringContainsQ[StringTake[str, -300], "(* NotebookSignature"];
-	notebookSignedQ[other_] := False;
-	If[AnyTrue[notebookSignedQ] @ {
-		GitReadBlob[ancestor, "String"], GitReadBlob[our, "String"], GitReadBlob[their, "String"]},
+	If[AnyTrue[{ancestor, our, their}, notebookSignedQ],
 		Message[handleConflicts::signednb]; Throw[$Failed, conflictHandler] ];
 
 	StandardNotebookBlock[
-		{ancestor, our, their} = GitReadBlob[#, "NB"]& /@ {ancestor, our, their};
+		(* The notebooks may come from anyone, so they are not imported, which would run any code in them. *)
+		{ancestor, our, their} = inertNotebook /@ {ancestor, our, their};
+		If[MemberQ[{ancestor, our, their}, _Missing],
+			Message[handleConflicts::notinert]; Throw[$Failed, conflictHandler]];
 		If[MemberQ[{ancestor, our, their}, Except[_Notebook]],
 			Message[handleConflicts::gitreadbloberr]; Throw[$Failed, conflictHandler]];
 
@@ -1331,6 +1382,138 @@ StandardNotebookBlock[expr_] :=
 		eRule[name_, value_] := Block[{$eRule = True}, Rule[name, value]];
 		expr
 	]
+
+
+(*
+inertNotebook[str] gives the notebook expression in the notebook file contents str, as importing it in
+StandardNotebookBlock would, but without running any code in it. It gives $Failed if str is not a notebook, and
+Missing["NotInert"] if reading it could run code, rather than only rebuild the notebook from data.
+
+It must be used in StandardNotebookBlock, and its result must not leave it: the values of rules hold code only
+there, and evaluating the notebook outside of it would run that code.
+
+Parsing evaluates linear syntax with \* (\!\(\*...\)) outside of strings, so each \! is replaced with a
+placeholder character before parsing, and restored in strings afterwards. Text which could give a \! or a
+backslash in another way, or which has the placeholder already, is not parsed.
+
+The code which runs in StandardNotebookBlock uses :> rather than -> for rules whose right-hand sides are to be
+evaluated, as Rule holds them there.
+*)
+$linearSyntaxStart = FromCharacterCode[16^^F7C1];
+$linearSyntaxPlaceholder = FromCharacterCode[16^^FDD0];
+$linearSyntaxUnsafeText = RegularExpression[
+	"(?i)" <> $linearSyntaxStart <> "|" <> $linearSyntaxPlaceholder <>
+	"|\\\\(:f7c1|\\|00f7c1|:fdd0|\\|00fdd0|:005c|\\.5c|\\|00005c|134|\\[RawBackslash\\])"];
+
+inertNotebook[str_String] :=
+	Module[{text = StringReplace[str, "\r\n" -> "\n"] (* as importing does *), held},
+		If[StringContainsQ[text, $linearSyntaxUnsafeText], Return[Missing["NotInert"]]];
+		held = Quiet[ToExpression[StringReplace[text, "\\!" -> "\\:fdd0"], InputForm, HoldComplete]];
+		If[StringContainsQ[text, "\\!"],
+			(* _String also matches expressions such as String[code], which StringReplace would evaluate. *)
+			held = held /. s_String /; StringQ[Unevaluated[s]] :> With[{restored = StringReplace[s,
+				{"\\:fdd0" :> "\\!", $linearSyntaxPlaceholder :> $linearSyntaxStart}]}, restored /; True];
+			(* a \! outside of strings, which ends up in a symbol *)
+			If[!FreeQ[held, s_Symbol /; AtomQ[Unevaluated[s]] &&
+					StringContainsQ[SymbolName[Unevaluated[s]], $linearSyntaxPlaceholder]],
+				Return[Missing["NotInert"]]]];
+		held = Replace[held, h_HoldComplete :> DeleteCases[h, Null]];
+		Which[
+			!MatchQ[held, HoldComplete[Notebook[_List, ___]]], $Failed,
+			!inertExpressionQ[held], Missing["NotInert"],
+			True, ReleaseHold[held]
+		]
+	]
+
+
+(*
+inertExpressionQ[HoldComplete[expr]] tests whether evaluating expr in StandardNotebookBlock can only rebuild expr
+from data, without running code. Each part of expr which is evaluated must be a string, a number, a symbol without
+a value, CompressedData of such an expression, or an expression whose head is a symbol in $inertNotebookHeads
+(given with its context, unless it is System`), or Association, Rule or RuleDelayed.
+*)
+$inertNotebookHeads = {"ActionMenuBox", "AdjustmentBox", "AnimatorBox", "Arrow3DBox", "ArrowBox", "Axis3DBox",
+	"AxisBox", "BezierCurve3DBox", "BezierCurveBox", "BoxData", "BSplineCurve3DBox", "BSplineCurveBox",
+	"BSplineSurface3DBox", "ButtonBox", "Cell", "CellGroupData", "CheckboxBox", "CircleBox", "CMYKColor",
+	"ColorSetterBox", "ConeBox", "ConicHullRegion3DBox", "ConicHullRegionBox", "CounterBox", "CuboidBox",
+	"CylinderBox", "Directive", "DiskBox", "Dynamic", "DynamicBox", "DynamicModuleBox", "DynamicWrapperBox",
+	"ErrorBox", "EventHandlerTag", "FrontEnd`FileName", "FilledCurveBox", "FormBox", "FractionBox", "FrameBox",
+	"Function", "GeometricTransformation3DBox", "GeometricTransformationBox", "Graphics3DBox", "GraphicsBox",
+	"GraphicsComplex3DBox", "GraphicsComplexBox", "GraphicsData", "GraphicsGridBox", "GraphicsGroup3DBox",
+	"GraphicsGroupBox", "GrayLevel", "GridBox", "HexahedronBox", "HoldComplete", "Hue", "InputFieldBox", "Inset3DBox",
+	"InsetBox", "InterpretationBox", "Dataset`InterpretDataset", "InterpretTemplate", "ItemBox", "JoinedCurveBox",
+	"LabeledGraphicsBox", "Line3DBox", "LineBox", "List", "ListPickerBox", "LocatorBox", "LocatorPaneBox",
+	"MouseAppearanceTag", "NamespaceBox", "Notebook", "Opacity", "OpenerBox", "OptionValueBox", "OutputFormData",
+	"OverlayBox", "OverscriptBox", "PaneBox", "PanelBox", "PaneSelectorBox", "Point3DBox", "PointBox", "Polygon3DBox",
+	"PolygonBox", "PolyhedronBox", "PopupMenuBox", "PrismBox", "ProgressIndicatorBox", "PyramidBox", "RadicalBox",
+	"RadioButtonBox", "Raster3DBox", "RasterBox", "RawData", "RectangleBox", "RGBColor", "RotationBox", "RowBox",
+	"SetterBox", "Slider2DBox", "SliderBox", "SphereBox", "SqrtBox", "StyleBox", "StyleData", "SubscriptBox",
+	"SubsuperscriptBox", "SuperscriptBox", "TableViewBox", "TabViewBox", "TagBox", "TemplateBox", "TemplateSlot",
+	"TetrahedronBox", "Text3DBox", "TextBox", "TextData", "TogglerBox", "TooltipBox", "TubeBezierCurveBox", "TubeBox",
+	"TubeBSplineCurveBox", "UnderoverscriptBox", "UnderscriptBox", "ValueBox"};
+
+inertExpressionQ[held_HoldComplete] :=
+	Block[{$inertHeads = <||>},
+		Catch[Module[{stack = {held, {}}, expr},
+			While[stack =!= {},
+				{expr, stack} = stack;
+				Scan[(stack = {#, stack})&, Replace[evaluatedParts[expr], $Failed :> Throw[False, inertExpressionQ]]]
+			];
+			True
+		], inertExpressionQ]
+	]
+
+(* evaluatedParts[HoldComplete[expr]] gives the parts of expr which evaluating expr evaluates, each in HoldComplete,
+   if evaluating expr does nothing else but rebuild it from them. Otherwise, it gives $Failed. Patterns like _String
+   also match expressions such as String[...], which is why atoms are tested with AtomQ, without evaluating them. *)
+evaluatedParts[HoldComplete[atom:(_String | _Integer | _Real)]] /; AtomQ[Unevaluated[atom]] := {};
+evaluatedParts[HoldComplete[symbol_Symbol]] /; AtomQ[Unevaluated[symbol]] :=
+	If[StringStartsQ[SymbolName[Unevaluated[symbol]], "$"] || Quiet[OwnValues[symbol]] =!= {} ||
+		MemberQ[Attributes[symbol], Stub], $Failed, {}];
+evaluatedParts[HoldComplete[CompressedData[data_String]]] /; AtomQ[Unevaluated[data]] :=
+	Replace[Quiet[Uncompress[data, HoldComplete]], {uncompressed:HoldComplete[_] :> {uncompressed}, _ :> $Failed}];
+(* the tag of a TagBox in a Manipulate output, which has a value only with more arguments *)
+evaluatedParts[HoldComplete[Manipulate`InterpretManipulate[n_Integer]]] /; AtomQ[Unevaluated[n]] := {};
+(* Association evaluates its arguments, though it holds them. *)
+evaluatedParts[HoldComplete[Association[args___]]] := HoldComplete /@ Unevaluated[{args}];
+(* In StandardNotebookBlock, Rule holds its value, as RuleDelayed does, unless it is a CharacterEncoding or a
+   LinkProtocol setting. The value is checked as if it were evaluated if the left-hand side might evaluate to one
+   of those, or if it is a rule, which NotebookMerge3 might delete. *)
+evaluatedParts[HoldComplete[(Rule | RuleDelayed)[lhs_, rest___]]] :=
+	If[MatchQ[Unevaluated[lhs], CharacterEncoding | LinkProtocol | _CompressedData | _Rule | _RuleDelayed],
+		HoldComplete /@ Unevaluated[{lhs, rest}],
+		heldParts[{HoldComplete[lhs]}, HoldComplete /@ Unevaluated[{rest}]]];
+(* The same goes for the first argument of other heads which hold the rest of their arguments, if it is a rule or
+   CompressedData, which might evaluate to one. A Sequence in the first argument of a head which holds only that
+   one would take the rest of its arguments out of it. *)
+evaluatedParts[HoldComplete[head_Symbol[args___]]] /; AtomQ[Unevaluated[head]] && inertHeadQ[head] :=
+	With[{parts = HoldComplete /@ Unevaluated[{args}], attributes = Attributes[head]},
+		With[{first = Take[parts, Min[1, Length[parts]]], rest = Drop[parts, Min[1, Length[parts]]]},
+			Which[
+				MemberQ[attributes, HoldAllComplete], {},
+				MemberQ[attributes, HoldAll], heldParts[{}, parts],
+				MemberQ[attributes, HoldFirst],
+					If[MatchQ[first, {HoldComplete[_Sequence]}], $Failed, heldParts[rest, first]],
+				MemberQ[attributes, HoldRest] && !MatchQ[first, {HoldComplete[_Rule | _RuleDelayed | _CompressedData]}],
+					heldParts[first, rest],
+				True, parts
+			]]];
+evaluatedParts[_] := $Failed;
+
+(* Evaluate takes effect in arguments which are held, unless they are held completely. So does an Evaluate which a
+   Sequence splices into them, once the expression is evaluated again after a change, as NotebookMerge3 makes.
+   Unevaluated, and a Sequence in a Sequence, are not expected there either. *)
+heldParts[evaluated_List, held_List] :=
+	If[MemberQ[held, HoldComplete[_Evaluate | _Unevaluated | Sequence[___, _Evaluate | _Unevaluated | _Sequence, ___]]],
+		$Failed, evaluated];
+
+(* The heads in $inertNotebookHeads have no definitions, but check that none were given to them. *)
+SetAttributes[inertHeadQ, HoldAllComplete];
+inertHeadQ[head_Symbol] :=
+	Replace[$inertHeads[HoldComplete[head]], _Missing :> ($inertHeads[HoldComplete[head]] =
+		MemberQ[$inertNotebookHeads,
+			StringDelete[Context[Unevaluated[head]], StartOfString ~~ "System`"] <> SymbolName[Unevaluated[head]]] &&
+		DownValues[head] === {} && SubValues[head] === {} && FreeQ[Attributes[head], Stub])];
 
 
 (*

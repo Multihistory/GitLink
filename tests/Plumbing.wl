@@ -12,6 +12,15 @@ CreateDirectory[$PlumbingDirectory];
 $PlumbingHead = "099fabac3a9ea935598528c27f866e34089c2eff"; (* HEAD of tests/repos/testrepo *)
 $PlumbingTree = "45dd856fdd4d89b884c340ba0e047752d9b085d6"; (* its tree *)
 
+(* The arguments of the messages issued while evaluating expr. Unlike a Block of $Messages, this leaves the messages
+   for VerificationTest to see, which it doesn't on 12.x. *)
+SetAttributes[plumbingMessageArguments, HoldFirst];
+plumbingMessageArguments[expr_] := Module[{args = {}},
+	Internal`HandlerBlock[{"Message", Function[msg, If[Last[msg],
+		args = Join[args, Cases[msg, HoldPattern[Message[_, a___]] :> {a}, {1}]]]]},
+		expr];
+	args];
+
 (* A new copy of tests/repos/testrepo (with nothing checked out), so that each test has a repo of its own *)
 plumbingRepoCopy[name_String] := With[{dir = FileNameJoin[{$PlumbingDirectory, name}]},
 	CreateDirectory[dir];
@@ -165,16 +174,12 @@ VerificationTest[
 
 
 VerificationTest[
-	Module[{dir = plumbingRepoCopy["plumbingRemoteNamesRepo"], repo, remotes, messageFile, stream, messages},
+	Module[{dir = plumbingRepoCopy["plumbingRemoteNamesRepo"], repo, remotes, args},
 		repo = GitOpen[dir];
 		remotes = GitAddRemote[repo, "plumbing\[IAcute]gin\:4e2d", FileNameJoin[{$PlumbingDirectory, "plumbingNoRemote"}]];
-		messageFile = FileNameJoin[{$PlumbingDirectory, "plumbingMessages.txt"}];
-		stream = OpenWrite[messageFile, FormatType -> OutputForm, PageWidth -> Infinity];
-		Block[{$Messages = {stream}}, GitAddRemote[repo, "bad\\name", "x"]];
-		Close[stream];
-		messages = ReadString[messageFile];
+		args = plumbingMessageArguments[GitAddRemote[repo, "bad\\name", "x"]];
 		GitClose[repo];
-		{MemberQ[Keys[remotes], "plumbing\[IAcute]gin\:4e2d"], StringContainsQ[messages, "bad\\name"]}
+		{MemberQ[Keys[remotes], "plumbing\[IAcute]gin\:4e2d"], MemberQ[Flatten[args], "bad\\name"]}
 	],
 	{True, True},
 	{GitAddRemote::badremotename},
@@ -187,17 +192,13 @@ VerificationTest[
 
 
 VerificationTest[
-	Module[{dir = plumbingRepoCopy["plumbingDuplicateRemoteRepo"], repo, messageFile, stream, result, messages},
+	Module[{dir = plumbingRepoCopy["plumbingDuplicateRemoteRepo"], repo, result, args},
 		repo = GitOpen[dir];
-		messageFile = FileNameJoin[{$PlumbingDirectory, "plumbingDuplicateRemoteMessages.txt"}];
-		stream = OpenWrite[messageFile, FormatType -> OutputForm, PageWidth -> Infinity];
-		result = Block[{$Messages = {stream}}, GitAddRemote[repo, "test", "x"]]; (* testrepo has a remote "test" *)
-		Close[stream];
-		messages = ReadString[messageFile];
+		args = plumbingMessageArguments[result = GitAddRemote[repo, "test", "x"]]; (* testrepo has a remote "test" *)
 		GitClose[repo];
-		{result, StringContainsQ[messages, "already exists"], StringFreeQ[messages, "`1`"]}
+		{result, MatchQ[args, {{s_String}} /; StringContainsQ[s, "already exists"]]}
 	],
-	{$Failed, True, True},
+	{$Failed, True},
 	{GitAddRemote::gitoperationfailed},
 	TestID -> "Plumbing-DuplicateRemote"
 ]

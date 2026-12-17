@@ -236,6 +236,138 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*"StandardNotebookMerge", the conflict function for notebooks, doesn't import the notebooks, which would run code in them, such as code which the other branch added. It doesn't merge a notebook which would run code when read.*)
+
+
+VerificationTest[
+	Module[{repo = GitInit[kernelTestPath["notebook-code"]], base, result},
+		base = kernelTestCommit[repo, <|"notebook.nb" -> "Notebook[{Cell[\"base\", \"Text\"]}]"|>, {}, "base"];
+		GitCreateBranch[repo, "ours",
+			kernelTestCommit[repo, <|"notebook.nb" -> "Notebook[{Cell[\"ours\", \"Text\"]}]"|>, {base}, "ours"]];
+		GitCreateBranch[repo, "theirs", kernelTestCommit[repo,
+			<|"notebook.nb" -> "Notebook[{Cell[Global`kernelTestNotebookCode = \"theirs\"; \"theirs\", \"Text\"]}]"|>,
+			{base}, "theirs"]];
+		result = GitMerge[repo, {"ours", "theirs"}, None, "CommitMessage" -> "merge"];
+		GitClose[repo];
+		{Head[result], First[result], ValueQ[Global`kernelTestNotebookCode]}
+	],
+	{Failure, "UnresolvedConflicts", False},
+	{GitLink`Private`handleConflicts::notinert},
+	TestID -> "wolfram-language-notebook-merge-runs-no-code"
+]
+
+
+(* ::Text:: *)
+(*Nor does it merge a notebook whose code is held only by an argument after one which NotebookMerge3 deletes, which here is an ImageSizeCache rule in CompressedData, in a cell which only the other branch changed.*)
+
+
+VerificationTest[
+	Module[{repo = GitInit[kernelTestPath["notebook-code-deleted-rule"]], base, result},
+		base = kernelTestCommit[repo,
+			<|"notebook.nb" -> "Notebook[{Cell[\"a\", \"Text\"], Cell[\"b\", \"Text\"]}]"|>, {}, "base"];
+		GitCreateBranch[repo, "ours", kernelTestCommit[repo,
+			<|"notebook.nb" -> "Notebook[{Cell[\"ours\", \"Text\"], Cell[\"b\", \"Text\"]}]"|>, {base}, "ours"]];
+		GitCreateBranch[repo, "theirs", kernelTestCommit[repo, <|"notebook.nb" -> StringJoin[
+				"Notebook[{Cell[\"a\", \"Text\"], Cell[BoxData[DynamicWrapperBox[CompressedData[\"",
+				Compress[ImageSizeCache -> {1, 1}], "\"], Global`kernelTestNotebookCode = \"deleted rule\"]], \"Output\"]}]"]|>,
+			{base}, "theirs"]];
+		result = GitMerge[repo, {"ours", "theirs"}, None, "CommitMessage" -> "merge"];
+		GitClose[repo];
+		{Head[result], First[result], ValueQ[Global`kernelTestNotebookCode]}
+	],
+	{Failure, "UnresolvedConflicts", False},
+	{GitLink`Private`handleConflicts::notinert},
+	TestID -> "wolfram-language-notebook-merge-runs-no-code-after-deleted-rule"
+]
+
+
+(* ::Text:: *)
+(*A notebook is read only if that can't run code: code in a cell or at the top level, in CompressedData, in linear syntax (which parsing evaluates), in Evaluate in a held argument, also in a Sequence there (which splices it in, so that evaluating the notebook again after NotebookMerge3 changes it runs it), in a Sequence which takes it out of a held argument, in a CharacterEncoding setting (which StandardNotebookBlock evaluates), after a rule which NotebookMerge3 deletes, also in CompressedData, in the value of a symbol, or in an expression whose head is the head of an atom. Nothing runs in StandardNotebookBlock or after it.*)
+
+
+VerificationTest[
+	Module[{compressed = Compress[Unevaluated[Global`kernelTestNotebookRead = "compressed"]], result},
+		Global`kernelTestNotebookSymbol := (Global`kernelTestNotebookRead = "symbol");
+		result = GitLink`Private`StandardNotebookBlock[{GitLink`Private`inertNotebook /@ {
+			"Notebook[{Cell[Global`kernelTestNotebookRead = \"cell\"]}]",
+			"Global`kernelTestNotebookRead = \"top level\"; Notebook[{}]",
+			"Notebook[{Cell[CompressedData[\"" <> compressed <> "\"]]}]",
+			"Notebook[{Cell[\\!\\(\\*RowBox[{Global`kernelTestNotebookRead = \"linear syntax\"}]\\)]}]",
+			"Notebook[{Cell[BoxData[GraphicsBox[Evaluate[Global`kernelTestNotebookRead = \"evaluate\"]]]]}]",
+			"Notebook[{Cell[\"x\", CellTags -> Sequence[Evaluate[Global`kernelTestNotebookRead = \"sequence\"]]]}]",
+			"Notebook[{Cell[\"x\", CellTags -> Unevaluated[Global`kernelTestNotebookRead = \"unevaluated\"]]}]",
+			"Notebook[{Cell[BoxData[TagBox[\"x\", Dynamic[Sequence[1, Global`kernelTestNotebookRead = \"held first\"]]]]]}]",
+			"Notebook[{}, CharacterEncoding -> (Global`kernelTestNotebookRead = \"option\")]",
+			"Notebook[{Cell[BoxData[DynamicWrapperBox[ImageSizeCache -> {1, 1}, Global`kernelTestNotebookRead = \"rule\"]]]}]",
+			"Notebook[{Cell[BoxData[DynamicWrapperBox[CompressedData[\"" <> Compress[ImageSizeCache -> {1, 1}] <>
+				"\"], Global`kernelTestNotebookRead = \"compressed rule\"]]]}]",
+			"Notebook[{Cell[BoxData[TagBox[\"x\", Global`kernelTestNotebookSymbol]]]}]",
+			"Notebook[{Cell[Integer[Global`kernelTestNotebookRead = \"not an integer\"]]}]"},
+			ValueQ[Global`kernelTestNotebookRead]}];
+		ClearAll[Global`kernelTestNotebookSymbol];
+		Append[result, ValueQ[Global`kernelTestNotebookRead]]
+	],
+	{{Missing["NotInert"], $Failed, Missing["NotInert"], Missing["NotInert"], Missing["NotInert"], Missing["NotInert"],
+		Missing["NotInert"], Missing["NotInert"], Missing["NotInert"], Missing["NotInert"], Missing["NotInert"],
+		Missing["NotInert"], Missing["NotInert"]}, False, False},
+	TestID -> "wolfram-language-notebook-read-runs-no-code"
+]
+
+
+(* ::Text:: *)
+(*Code which stays held in StandardNotebookBlock is read as it is, without running it, also String[code] in a notebook with \! (for which strings are restored after parsing). A Sequence in a held argument is spliced in, as evaluating the notebook does. The notebooks are compared in StandardNotebookBlock, as their rules would run code after it.*)
+
+
+VerificationTest[
+	GitLink`Private`StandardNotebookBlock[{
+		GitLink`Private`inertNotebook /@ {
+			"(* \\! *) Notebook[{Cell[BoxData[GraphicsBox[String[Global`kernelTestNotebookHeld = 1]]]]}]",
+			"(* \\! *) Notebook[{Cell[\"x\", CellTags -> String[Global`kernelTestNotebookHeld = 2]]}]",
+			"Notebook[{Cell[\"x\", CellTags -> Sequence[\"t\"]], Cell[BoxData[GraphicsBox[Sequence[CircleBox[{0, 0}]]]]]}]"} ===
+			{Notebook[{Cell[BoxData[GraphicsBox[String[Global`kernelTestNotebookHeld = 1]]]]}],
+				Notebook[{Cell["x", CellTags -> String[Global`kernelTestNotebookHeld = 2]]}],
+				Notebook[{Cell["x", CellTags -> "t"], Cell[BoxData[GraphicsBox[CircleBox[{0, 0}]]]]}]},
+		ValueQ[Global`kernelTestNotebookHeld]}],
+	{True, False},
+	TestID -> "wolfram-language-notebook-read-holds-code"
+]
+
+
+(* ::Text:: *)
+(*Otherwise, reading a notebook gives what importing it did, with linear syntax in strings, CompressedData, held code, associations, and the tags which outputs have.*)
+
+
+VerificationTest[
+	Module[{text = StringJoin[
+			"(* Content-type: application/vnd.wolfram.mathematica *)\n\n(*** Wolfram Notebook File ***)\n\n",
+			"Notebook[{\nCell[CellGroupData[{\nCell[\"Title\", \"Title\"],\n",
+			"Cell[TextData[{\"Some \", Cell[BoxData[FormBox[SuperscriptBox[\"x\", \"2\"], TraditionalForm]]], ",
+			"\" and \\!\\(\\*SuperscriptBox[\\\"y\\\", \\\"2\\\"]\\)\"}], \"Text\"],\n",
+			"Cell[BoxData[RowBox[{\"Plot\", \"[\", \"x\", \"]\"}]], \"Input\", CellLabel -> \"In[1]:=\"],\n",
+			"Cell[BoxData[GraphicsBox[{Thickness[Large], LineBox[{{0, 0}, {1, 1}}]}, ImageSize -> 100]], \"Output\"],\n",
+			"Cell[BoxData[CompressedData[\"", Compress[RowBox[{"a", "+", "b"}]], "\"]], \"Output\"],\n",
+			"Cell[BoxData[TagBox[ButtonBox[\"link\", ButtonFunction :> Print[\"pressed\"], Evaluator -> Automatic], ",
+			"MouseAppearanceTag[\"LinkHand\"]]], \"Output\"],\n",
+			"Cell[BoxData[TagBox[DynamicModuleBox[{x = 1}, DynamicBox[ToBoxes[x, StandardForm]], ",
+			"Initialization :> (x = 2)], Manipulate`InterpretManipulate[1]]], \"Output\"],\n",
+			"Cell[BoxData[TemplateBox[<|\"label\" -> \"a\"|>, \"Tag\", DisplayFunction -> (RowBox[{#label}]&)]], \"Output\"],\n",
+			"Cell[BoxData[InterpretationBox[\"1 m\", Quantity[1, \"Meters\"]]], \"Output\"]\n",
+			"}, Open  ]]\n},\n",
+			"WindowSize -> {808, 755}, CellMargins -> {{Infinity, 0}, {0, 0}}, FrontEndVersion -> \"14.0\",\n",
+			"StyleDefinitions -> FrontEnd`FileName[{\"Wolfram\"}, \"Reverse.nb\", CharacterEncoding -> \"UTF-8\"]\n]\n\n",
+			"(* End of Notebook Content *)\n"], read, imported},
+		(* The notebooks are compared in StandardNotebookBlock, as the rules in them would run code after it. *)
+		GitLink`Private`StandardNotebookBlock[
+			read = GitLink`Private`inertNotebook[text];
+			imported = ImportString[text, "NB"];
+			{Head[read], read === imported}]
+	],
+	{Notebook, True},
+	TestID -> "wolfram-language-notebook-read-as-imported"
+]
+
+
 (* ::Subsection:: *)
 (*Fetches and pulls*)
 
@@ -317,6 +449,30 @@ VerificationTest[
 	],
 	{"GitLink`", ExpandFileName["~/wolfram-language-key"], ExpandFileName["/wolfram-language/legacy-key"], True},
 	TestID -> "wolfram-language-credentials-file"
+]
+
+
+(* ::Text:: *)
+(*A $GitCredentialsFile set before GitLink is loaded is Global`$GitCredentialsFile. Loading GitLink takes over its value, without a General::shdw message (which made Quiet[Check[Needs["GitLink`"], $Failed]] fail), and only once, so InitializeGitLibrary[] keeps a later setting. Loading GitLink.wl again, with GitLink`$GitCredentialsFile removed, does what a first load does. The symbols are named by strings, as the ones in this test would be removed.*)
+
+
+VerificationTest[
+	Module[{file = FileNameJoin[{DirectoryName[$GitLibraryInformation["Location"], 3], "Kernel", "GitLink.wl"}],
+			repos = GitRepos[], result},
+		Remove["GitLink`$GitCredentialsFile"];
+		ToExpression["Global`$GitCredentialsFile = \"~/wolfram-language-global-key\""];
+		result = Check[Get[file]; {NameQ["Global`$GitCredentialsFile"], Symbol["GitLink`$GitCredentialsFile"],
+			Context["$GitCredentialsFile"]}, $Failed];
+		(* Loading GitLink.wl forgets the open repos. *)
+		GitLink`Private`$GitRepos = repos;
+		(* The value is taken over only once: initializing the library again keeps a later setting. *)
+		ToExpression["GitLink`$GitCredentialsFile = Automatic"];
+		InitializeGitLibrary[];
+		{result, Symbol["GitLink`$GitCredentialsFile"]}
+	],
+	{{False, "~/wolfram-language-global-key", "GitLink`"}, Automatic},
+	{},
+	TestID -> "wolfram-language-credentials-file-set-before-loading"
 ]
 
 
@@ -524,8 +680,55 @@ VerificationTest[
 		GitClose[repo];
 		result
 	],
-	{{"newdir/"}, {"newdir/file.txt"}},
+	(* GitStatus gives paths with native separators *)
+	{{"newdir" <> $PathnameSeparator}, {FileNameJoin[{"newdir", "file.txt"}]}},
 	TestID -> "wolfram-language-status-all-options"
+]
+
+
+(* ::Text:: *)
+(*libgit2 gives the working directory with symbolic links resolved (e.g. /private/tmp/... for /tmp/... on macOS), and GitAdd and GitReset resolve them in absolute paths too, also for a deleted file and for a symbolic link to the working directory. A symbolic link in the repo is added as itself. Windows is skipped, as making symbolic links there needs privileges.*)
+
+
+VerificationTest[
+	If[$OperatingSystem === "Windows",
+		{{"a.txt"}, {"link.txt"}, {"a.txt", "link.txt"}, {"a.txt"}, {"a.txt"}, {"a.txt"}, {}, {"a.txt"}, {"a.txt"}},
+		Module[{dir = kernelTestPath["symbolic-links"], link = kernelTestPath["symbolic-links-link"], repo, linked,
+				added, deleted},
+			repo = GitInit[dir];
+			Export[FileNameJoin[{dir, "a.txt"}], "a", "Text"];
+			RunProcess[{"ln", "-s", "a.txt", FileNameJoin[{dir, "link.txt"}]}];
+			RunProcess[{"ln", "-s", dir, link}];
+			linked = FileNameJoin[{link, #}]&;
+			added = {GitAdd[repo, linked["a.txt"]], GitAdd[repo, linked["link.txt"]], Sort[GitStatus[repo]["IndexNew"]]};
+			GitCommit[repo, "commit"];
+			DeleteFile[FileNameJoin[{dir, "a.txt"}]];
+			deleted = {GitAdd[repo, linked["a.txt"]], GitStatus[repo]["IndexDeleted"],
+				GitReset[repo, linked["a.txt"]], GitStatus[repo]["IndexDeleted"],
+				GitAdd[repo, link], GitStatus[repo]["IndexDeleted"]};
+			GitClose[repo];
+			Join[added, deleted]
+		]
+	],
+	{{"a.txt"}, {"link.txt"}, {"a.txt", "link.txt"}, {"a.txt"}, {"a.txt"}, {"a.txt"}, {}, {"a.txt"}, {"a.txt"}},
+	{},
+	TestID -> "wolfram-language-add-reset-through-symbolic-links"
+]
+
+
+(* ::Text:: *)
+(*An absolute path outside the working directory matches nothing, and GitAdd and GitReset say so.*)
+
+
+VerificationTest[
+	Module[{repo = GitInit[kernelTestPath["outside-path"]], result},
+		result = {GitAdd[repo, kernelTestPath["outside.txt"]], GitReset[repo, kernelTestPath["outside.txt"]]};
+		GitClose[repo];
+		result
+	],
+	{{}, {}},
+	{GitAdd::outsiderepo, GitReset::outsiderepo},
+	TestID -> "wolfram-language-add-reset-path-outside-repo"
 ]
 
 
@@ -637,7 +840,7 @@ VerificationTest[
 		GitLink`Private`handleConflicts::invassoc, GitLink`Private`handleConflicts::gitreadbloberr,
 		GitLink`Private`handleConflicts::importerr, GitLink`Private`handleConflicts::conflict,
 		GitLink`Private`handleConflicts::signednb, GitLink`Private`handleConflicts::nbmergefail,
-		GitLink`Private`conflictHandler::unknownmergetype},
+		GitLink`Private`handleConflicts::notinert, GitLink`Private`conflictHandler::unknownmergetype},
 		!StringQ[#]&],
 	{},
 	TestID -> "wolfram-language-message-texts"
