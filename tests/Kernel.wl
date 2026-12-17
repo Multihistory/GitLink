@@ -553,6 +553,52 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*libgit2 gives the working directory with symbolic links resolved (e.g. /private/tmp/... for /tmp/... on macOS), and GitAdd and GitReset resolve them in absolute paths too, also for a deleted file and for a symbolic link to the working directory. A symbolic link in the repo is added as itself. Windows is skipped, as making symbolic links there needs privileges.*)
+
+
+VerificationTest[
+	If[$OperatingSystem === "Windows",
+		{{"a.txt"}, {"link.txt"}, {"a.txt", "link.txt"}, {"a.txt"}, {"a.txt"}, {"a.txt"}, {}, {"a.txt"}, {"a.txt"}},
+		Module[{dir = kernelTestPath["symbolic-links"], link = kernelTestPath["symbolic-links-link"], repo, linked,
+				added, deleted},
+			repo = GitInit[dir];
+			Export[FileNameJoin[{dir, "a.txt"}], "a", "Text"];
+			RunProcess[{"ln", "-s", "a.txt", FileNameJoin[{dir, "link.txt"}]}];
+			RunProcess[{"ln", "-s", dir, link}];
+			linked = FileNameJoin[{link, #}]&;
+			added = {GitAdd[repo, linked["a.txt"]], GitAdd[repo, linked["link.txt"]], Sort[GitStatus[repo]["IndexNew"]]};
+			GitCommit[repo, "commit"];
+			DeleteFile[FileNameJoin[{dir, "a.txt"}]];
+			deleted = {GitAdd[repo, linked["a.txt"]], GitStatus[repo]["IndexDeleted"],
+				GitReset[repo, linked["a.txt"]], GitStatus[repo]["IndexDeleted"],
+				GitAdd[repo, link], GitStatus[repo]["IndexDeleted"]};
+			GitClose[repo];
+			Join[added, deleted]
+		]
+	],
+	{{"a.txt"}, {"link.txt"}, {"a.txt", "link.txt"}, {"a.txt"}, {"a.txt"}, {"a.txt"}, {}, {"a.txt"}, {"a.txt"}},
+	{},
+	TestID -> "wolfram-language-add-reset-through-symbolic-links"
+]
+
+
+(* ::Text:: *)
+(*An absolute path outside the working directory matches nothing, and GitAdd and GitReset say so.*)
+
+
+VerificationTest[
+	Module[{repo = GitInit[kernelTestPath["outside-path"]], result},
+		result = {GitAdd[repo, kernelTestPath["outside.txt"]], GitReset[repo, kernelTestPath["outside.txt"]]};
+		GitClose[repo];
+		result
+	],
+	{{}, {}},
+	{GitAdd::outsiderepo, GitReset::outsiderepo},
+	TestID -> "wolfram-language-add-reset-path-outside-repo"
+]
+
+
 (* ::Subsection:: *)
 (*Trees, blobs and history*)
 

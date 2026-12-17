@@ -57,6 +57,7 @@ General::barerepo = "The operation cannot be performed on a bare repo.";
 
 (* wolfram-language *)
 GitClone::nocreate = "GitClone could not create the directory `1`.";
+General::outsiderepo = "The path `1` is not in the working directory `2` of the repo, so it matches no files.";
 GitMerge::nobranch = "GitMerge failed because there is no local branch named \"`1`\".";
 GitMerge::hasconflicts = "The merge resulted in conflicts which could not be resolved.";
 GitPull::badcommit = "GitPull expected a valid commit, but was given `1`.";

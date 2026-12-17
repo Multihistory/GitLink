@@ -768,17 +768,51 @@ GitPush[repo_GitRepo, remote_String, branch_String, OptionsPattern[]] :=
 
 
 (* Paths (and path specs) are relative to the working directory of the repo. Make an absolute path in the working
-   directory relative to it, and leave any other path alone. *)
-repoRelativePath[repo_GitRepo, path_String] :=
-	Module[{workingDirectory = repo["WorkingDirectory"], expanded, prefix},
+   directory relative to it, and leave any other path alone. libgit2 gives the working directory with symbolic links
+   resolved (e.g. /private/tmp/repo for /tmp/repo on macOS), so if the path isn't in it as given, compare the paths
+   with symbolic links resolved too: those in its directory, and then, for a directory, all of them (a symbolic link
+   to the working directory). An absolute path outside the working directory can't match anything, which head
+   (GitAdd or GitReset) says. *)
+repoRelativePath[repo_GitRepo, path_String, head_Symbol] :=
+	Module[{workingDirectory = repo["WorkingDirectory"], resolvedWorkingDirectory, relative},
 		If[!StringQ[workingDirectory] || !absolutePathQ[path], Return[path]];
-		expanded = ExpandFileName[path];
-		prefix = StringTrim[ExpandFileName[workingDirectory], $PathnameSeparator | "/" ~~ EndOfString] <> $PathnameSeparator;
+		relative = pathRelativeToDirectory[ExpandFileName[path], ExpandFileName[workingDirectory]];
+		If[relative === None,
+			resolvedWorkingDirectory = Replace[Quiet[AbsoluteFileName[workingDirectory]],
+				Except[_String] :> ExpandFileName[workingDirectory]];
+			relative = pathRelativeToDirectory[resolveDirectoryLinks[path], resolvedWorkingDirectory];
+			If[relative === None && DirectoryQ[path],
+				relative = Replace[Quiet[AbsoluteFileName[path]], {
+					resolved_String :> pathRelativeToDirectory[resolved, resolvedWorkingDirectory],
+					_ -> None}]]];
+		If[relative === None,
+			Message[head::outsiderepo, path, workingDirectory]; path,
+			relative]
+	];
+
+(* "*" for the directory itself, the path relative to the directory if it is in it, and otherwise None. *)
+pathRelativeToDirectory[path_String, directory_String] :=
+	With[{prefix = StringTrim[directory, $PathnameSeparator | "/" ~~ EndOfString] <> $PathnameSeparator,
+			trimmed = StringTrim[path, ($PathnameSeparator | "/") .. ~~ EndOfString] <> $PathnameSeparator,
+			ignoreCase = $OperatingSystem =!= "Unix"},
 		Which[
-			expanded <> $PathnameSeparator === prefix, "*",
-			StringStartsQ[expanded, prefix, IgnoreCase -> ($OperatingSystem =!= "Unix")], StringDrop[expanded, StringLength[prefix]],
-			True, path
+			StringLength[trimmed] == StringLength[prefix] && StringStartsQ[trimmed, prefix, IgnoreCase -> ignoreCase], "*",
+			StringStartsQ[path, prefix, IgnoreCase -> ignoreCase], StringDrop[path, StringLength[prefix]],
+			True, None
 		]
+	];
+
+(* The path with the symbolic links in its directory resolved, but not one in its last component, which may be a
+   symbolic link in the repo. Only the part of the directory which exists can be resolved (a deleted file's directory
+   may be deleted too). AbsoluteFileName would issue a message for a path which doesn't exist. *)
+resolveDirectoryLinks[path_String] :=
+	Module[{expanded = ExpandFileName[path], directory, rest = {}, resolved},
+		directory = DirectoryName[expanded];
+		While[directory =!= "" && !DirectoryQ[directory],
+			PrependTo[rest, FileNameTake[directory]];
+			directory = DirectoryName[directory]];
+		resolved = If[directory === "", $Failed, Quiet[AbsoluteFileName[directory]]];
+		If[StringQ[resolved], FileNameJoin[Join[{resolved}, rest, {FileNameTake[expanded]}]], expanded]
 	];
 
 absolutePathQ[path_String] := StringMatchQ[path, ("/" | "~" | "\\\\" | (LetterCharacter ~~ ":" ~~ ("\\" | "/"))) ~~ ___];
@@ -788,7 +822,7 @@ Options[GitAdd] = {"Force"->False};
 
 (* returns True/False, sets the branch on the given commit *)
 GitAdd[repo_GitRepo, path_String, OptionsPattern[]] :=
-	GL`GitAddRemovePath[repo["GitDirectory"], repoRelativePath[repo, path], "GitAdd", OptionValue["Force"]];
+	GL`GitAddRemovePath[repo["GitDirectory"], repoRelativePath[repo, path, GitAdd], "GitAdd", OptionValue["Force"]];
 GitAdd[repo_GitRepo, All, opts:OptionsPattern[]] := GitAdd[repo, "*", opts]
 GitAdd[repo_GitRepo, paths:{___String}, opts:OptionsPattern[]] :=
 	Flatten[GitAdd[repo, #, opts]& /@ paths]
@@ -798,7 +832,7 @@ Options[GitReset] = {};
 
 (* returns True/False, sets the branch on the given commit *)
 GitReset[repo_GitRepo, path_String, OptionsPattern[]] :=
-	GL`GitAddRemovePath[repo["GitDirectory"], repoRelativePath[repo, path], "GitReset", False];
+	GL`GitAddRemovePath[repo["GitDirectory"], repoRelativePath[repo, path, GitReset], "GitReset", False];
 GitReset[repo_GitRepo, All, opts:OptionsPattern[]] := GitReset[repo, "*", opts]
 GitReset[repo_GitRepo, paths:{___String}, opts:OptionsPattern[]] :=
 	Flatten[GitReset[repo, #, opts]& /@ paths]
