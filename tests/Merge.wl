@@ -1,0 +1,613 @@
+(* ::Package:: *)
+
+BeginTestSection["Merge"]
+
+
+Needs["GitLink`"];
+$TestRepos = FileNameJoin[{If[StringQ[$GitLinkTestDirectory], $GitLinkTestDirectory, NotebookDirectory[]], "repos"}];
+$MergeTestRoot = FileNameJoin[{$TemporaryDirectory, "commits-merges-tests"}];
+Quiet[DeleteDirectory[$MergeTestRoot, DeleteContents->True]];
+Quiet[CreateDirectory[$MergeTestRoot]];
+$MergeRepoCount = 0;
+
+(* Evaluates code with $Repo set to a new repo in $RepoDirectory, and deletes the repo afterwards. *)
+SetAttributes[withRepo, HoldFirst];
+withRepo[code_, opts___] :=
+	Block[{$RepoDirectory, $Repo, result},
+		$RepoDirectory = FileNameJoin[{$MergeTestRoot, "commits-merges-" <> ToString[++$MergeRepoCount]}];
+		Quiet[DeleteDirectory[$RepoDirectory, DeleteContents->True]];
+		$Repo = GitInit[$RepoDirectory, opts];
+		result = CheckAbort[code, $Aborted];
+		GitClose[$Repo];
+		Quiet[DeleteDirectory[$RepoDirectory, DeleteContents->True]];
+		result
+	];
+
+(* Commits that don't touch HEAD, the index or the working tree: files is an Association of file names and contents. *)
+tree[files_Association] :=
+	GitWriteTree[KeyValueMap[<|"Object" -> GitWriteBlob[$Repo, #2], "Name" -> #1, "FileMode" -> "Blob"|>&, files]];
+commit[files_Association, parents_List, opts___] :=
+	GitCommit[$Repo, "commit", tree[files], GitSHA /@ parents, opts];
+files[c_GitObject] :=
+	Association[#["Name"] -> GitReadBlob[#["Object"]]& /@ GitExpandTree[c]];
+
+(* For the working tree *)
+writeFile[name_String, content_String] :=
+	(Export[FileNameJoin[{$RepoDirectory, name}], content, "Text"]; GitAdd[$Repo, FileNameJoin[{$RepoDirectory, name}]]);
+readFile[name_String] := ReadString[FileNameJoin[{$RepoDirectory, name}]];
+
+(* Quiets the messages of the default conflict handling, for conflicts that it doesn't resolve *)
+SetAttributes[quietConflictHandlers, HoldAll];
+quietConflictHandlers[expr_] :=
+	Quiet[expr, {GitLink`Private`handleConflicts::noconfunc, GitLink`Private`handleConflicts::noancfile}];
+
+
+(* ::Subsection:: *)
+(*Merges*)
+
+
+VerificationTest[
+	withRepo[
+		Module[{base, ours, theirs, merged},
+			base = commit[<|"a" -> "a0", "b" -> "b0"|>, {}];
+			ours = commit[<|"a" -> "a1", "b" -> "b0"|>, {base}];
+			theirs = commit[<|"a" -> "a0", "b" -> "b1"|>, {base}];
+			merged = GitMerge[$Repo, {ours, theirs}, None];
+			{files[merged], merged["Parents"] === {ours, theirs}}
+		], "Bare" -> True]
+	,
+	{<|"a" -> "a1", "b" -> "b1"|>, True}
+	,
+	TestID -> "commits-merges-TwoWayMerge"
+]
+
+
+(* An octopus merge of heads which forked from master at different points: master is m5 -> m8 (edits f) -> m10 (edits g),
+   A forks at m5, and B forks at m8. Each step needs its own merge base, or A reverts the edits of m8. *)
+VerificationTest[
+	withRepo[
+		Module[{m5, m8, m10, a, b, merged},
+			m5 = commit[<|"a" -> "a0", "b" -> "b0", "c" -> "c0", "f" -> "f5", "g" -> "g0"|>, {}];
+			m8 = commit[<|"a" -> "a0", "b" -> "b0", "c" -> "c0", "f" -> "f5\nf6\nf7\nf8", "g" -> "g0"|>, {m5}];
+			m10 = commit[<|"a" -> "a0", "b" -> "b0", "c" -> "c0", "f" -> "f5\nf6\nf7\nf8", "g" -> "g10"|>, {m8}];
+			a = commit[<|"a" -> "aA", "b" -> "b0", "c" -> "c0", "f" -> "f5", "g" -> "g0"|>, {m5}];
+			b = commit[<|"a" -> "a0", "b" -> "bB", "c" -> "c0", "f" -> "f5\nf6\nf7\nf8", "g" -> "g0"|>, {m8}];
+			merged = GitMerge[$Repo, {m10, a, b}, None];
+			{files[merged], merged["Parents"] === {m10, a, b}}
+		], "Bare" -> True]
+	,
+	{<|"a" -> "aA", "b" -> "bB", "c" -> "c0", "f" -> "f5\nf6\nf7\nf8", "g" -> "g10"|>, True}
+	,
+	TestID -> "commits-merges-OctopusThreeHeads"
+]
+
+
+VerificationTest[
+	withRepo[
+		Module[{m5, m8, m10, a, b, c, merged},
+			m5 = commit[<|"a" -> "a0", "b" -> "b0", "c" -> "c0", "f" -> "f5", "g" -> "g0"|>, {}];
+			m8 = commit[<|"a" -> "a0", "b" -> "b0", "c" -> "c0", "f" -> "f5\nf6\nf7\nf8", "g" -> "g0"|>, {m5}];
+			m10 = commit[<|"a" -> "a0", "b" -> "b0", "c" -> "c0", "f" -> "f5\nf6\nf7\nf8", "g" -> "g10"|>, {m8}];
+			a = commit[<|"a" -> "aA", "b" -> "b0", "c" -> "c0", "f" -> "f5", "g" -> "g0"|>, {m5}];
+			b = commit[<|"a" -> "a0", "b" -> "bB", "c" -> "c0", "f" -> "f5\nf6\nf7\nf8", "g" -> "g0"|>, {m8}];
+			c = commit[<|"a" -> "a0", "b" -> "b0", "c" -> "cC", "f" -> "f5", "g" -> "g0"|>, {m5}];
+			merged = GitMerge[$Repo, {m10, b, a, c}, None];
+			{files[merged], merged["Parents"] === {m10, b, a, c}}
+		], "Bare" -> True]
+	,
+	{<|"a" -> "aA", "b" -> "bB", "c" -> "cC", "f" -> "f5\nf6\nf7\nf8", "g" -> "g10"|>, True}
+	,
+	TestID -> "commits-merges-OctopusFourHeads"
+]
+
+
+(* A head which is already merged (an ancestor of another head) is dropped, and doesn't revert anything. Duplicate heads
+   are merged once. *)
+VerificationTest[
+	withRepo[
+		Module[{m1, m2, m3, x, merged, deduplicated},
+			m1 = commit[<|"b" -> "b0", "f" -> "f1", "g" -> "g0"|>, {}];
+			m2 = commit[<|"b" -> "b0", "f" -> "f2", "g" -> "g0"|>, {m1}];
+			m3 = commit[<|"b" -> "b0", "f" -> "f2", "g" -> "g3"|>, {m2}];
+			x = commit[<|"b" -> "bX", "f" -> "f1", "g" -> "g0"|>, {m1}];
+			merged = GitMerge[$Repo, {m3, m2, x}, None];
+			deduplicated = GitMerge[$Repo, {m3, x, x}, None];
+			{files[merged], merged["Parents"] === {m3, x}, deduplicated["Parents"] === {m3, x}, files[deduplicated] === files[merged]}
+		], "Bare" -> True]
+	,
+	{<|"b" -> "bX", "f" -> "f2", "g" -> "g3"|>, True, True, True}
+	,
+	TestID -> "commits-merges-AlreadyMergedAndDuplicateHeads"
+]
+
+
+VerificationTest[
+	withRepo[
+		Module[{base, newer},
+			base = commit[<|"a" -> "a0"|>, {}];
+			newer = commit[<|"a" -> "a1"|>, {base}];
+			{
+				GitMerge[$Repo, {base, newer}, None] === newer,
+				GitMerge[$Repo, {newer, base}, None] === newer,
+				GitMerge[$Repo, {newer, newer}, None] === newer
+			}
+		], "Bare" -> True]
+	,
+	{True, True, True}
+	,
+	TestID -> "commits-merges-FastForward"
+]
+
+
+(* ::Subsection:: *)
+(*Conflicts*)
+
+
+(* A content conflict, and an add/add conflict, which has no ancestor *)
+VerificationTest[
+	withRepo[
+		Module[{base, ours, theirs, result, conflicts, blob},
+			blob[c_, name_] := GitFileBlob[$Repo, c, name];
+			base = commit[<|"a" -> "a0"|>, {}];
+			ours = commit[<|"a" -> "aO", "n" -> "nO"|>, {base}];
+			theirs = commit[<|"a" -> "aT", "n" -> "nT"|>, {base}];
+			result = quietConflictHandlers[GitMerge[$Repo, {ours, theirs}, None]];
+			conflicts = SortBy[result[[2]]["Conflicts"], #["OurFileName"]&];
+			{
+				Head[result], result[[1]],
+				conflicts === {
+					<|"OurFileName" -> "a", "OurBlob" -> blob[ours, "a"], "TheirFileName" -> "a", "TheirBlob" -> blob[theirs, "a"],
+						"AncestorFileName" -> "a", "AncestorBlob" -> blob[base, "a"]|>,
+					<|"OurFileName" -> "n", "OurBlob" -> blob[ours, "n"], "TheirFileName" -> "n", "TheirBlob" -> blob[theirs, "n"],
+						"AncestorFileName" -> None, "AncestorBlob" -> None|>
+				}
+			}
+		], "Bare" -> True]
+	,
+	{Failure, "UnresolvedConflicts", True}
+	,
+	TestID -> "commits-merges-ConflictReport"
+]
+
+
+(* Modify/delete conflicts: the deleted side is missing *)
+VerificationTest[
+	withRepo[
+		Module[{base, ours, theirs, result},
+			base = commit[<|"a" -> "a0", "k" -> "k0"|>, {}];
+			ours = commit[<|"a" -> "a1", "k" -> "k0"|>, {base}];
+			theirs = commit[<|"k" -> "k1"|>, {base}];
+			result = quietConflictHandlers[GitMerge[$Repo, {ours, theirs}, None]];
+			{result[[1]], result[[2]]["Conflicts"][[All, {"OurFileName", "TheirFileName", "TheirBlob", "AncestorFileName"}]]}
+		], "Bare" -> True]
+	,
+	{"UnresolvedConflicts", {<|"OurFileName" -> "a", "TheirFileName" -> None, "TheirBlob" -> None, "AncestorFileName" -> "a"|>}}
+	,
+	TestID -> "commits-merges-ModifyDeleteConflictReport"
+]
+
+
+VerificationTest[
+	withRepo[
+		Module[{base, ours, theirs},
+			base = commit[<|"a" -> "a0", "k" -> "k0"|>, {}];
+			ours = commit[<|"a" -> "a1", "k" -> "k0"|>, {base}];
+			theirs = commit[<|"k" -> "k1"|>, {base}];
+			files[GitMerge[$Repo, {ours, theirs}, None, "ConflictFunctions" -> <|"*" -> "ChooseOurs"|>]]
+		], "Bare" -> True]
+	,
+	<|"a" -> "a1", "k" -> "k1"|>
+	,
+	TestID -> "commits-merges-ModifyDeleteResolvedWithOurs"
+]
+
+
+VerificationTest[
+	withRepo[
+		Module[{base, ours, theirs},
+			base = commit[<|"a" -> "a0", "k" -> "k0"|>, {}];
+			ours = commit[<|"k" -> "k1"|>, {base}];
+			theirs = commit[<|"a" -> "a1", "k" -> "k0"|>, {base}];
+			files[GitMerge[$Repo, {ours, theirs}, None, "ConflictFunctions" -> <|"*" -> "ChooseTheirs"|>]]
+		], "Bare" -> True]
+	,
+	<|"a" -> "a1", "k" -> "k1"|>
+	,
+	TestID -> "commits-merges-ModifyDeleteResolvedWithTheirs"
+]
+
+
+(* Resolving one conflict must not disturb the others *)
+VerificationTest[
+	withRepo[
+		Module[{base, ours, theirs},
+			base = commit[<|"a" -> "a0", "b" -> "b0", "c" -> "c0", "d" -> "d0"|>, {}];
+			ours = commit[<|"a" -> "aO", "b" -> "bO", "c" -> "c0", "d" -> "dO"|>, {base}];
+			theirs = commit[<|"a" -> "aT", "b" -> "bT", "c" -> "cT", "d" -> "dT"|>, {base}];
+			files[GitMerge[$Repo, {ours, theirs}, None, "ConflictFunctions" -> <|"*" -> "ChooseTheirs"|>]]
+		], "Bare" -> True]
+	,
+	<|"a" -> "aT", "b" -> "bT", "c" -> "cT", "d" -> "dT"|>
+	,
+	TestID -> "commits-merges-SeveralResolvedConflicts"
+]
+
+
+(* ::Subsection:: *)
+(*MergeStrategy*)
+
+
+(* Our side only changes whitespace, so with "IgnoreWhitespace" their change merges cleanly. *)
+VerificationTest[
+	withRepo[
+		Module[{base, ours, theirs, merge},
+			base = commit[<|"w" -> "line1\nline2\nline3\n"|>, {}];
+			ours = commit[<|"w" -> "line1\nline2 \nline3\n"|>, {base}];
+			theirs = commit[<|"w" -> "line1\nLINE2\nline3\n"|>, {base}];
+			merge[strategy_] := Replace[quietConflictHandlers[GitMerge[$Repo, {ours, theirs}, None, "MergeStrategy" -> strategy]],
+				{c_GitObject :> files[c]["w"], f_Failure :> f[[1]]}];
+			merge /@ {{}, {"IgnoreWhitespace"}, "IgnoreWhitespace", {"Patience", "IgnoreWhitespace"}}
+		], "Bare" -> True]
+	,
+	{"UnresolvedConflicts", "line1\nLINE2\nline3\n", "line1\nLINE2\nline3\n", "line1\nLINE2\nline3\n"}
+	,
+	TestID -> "commits-merges-MergeStrategy"
+]
+
+
+(* ::Subsection:: *)
+(*Merges into the checked-out branch*)
+
+
+VerificationTest[
+	withRepo[
+		Module[{c0, feature, c1, merged},
+			writeFile["f.txt", "f0"]; writeFile["g.txt", "g0"];
+			c0 = GitCommit[$Repo, "c0"];
+			feature = GitCommit[$Repo, "feature", tree[<|"f.txt" -> "f1", "g.txt" -> "g0"|>], {GitSHA[c0]}];
+			GitCreateBranch[$Repo, "feature", feature];
+			writeFile["g.txt", "g1"];
+			c1 = GitCommit[$Repo, "c1"];
+			merged = GitMerge[$Repo, "feature"];
+			{merged["Parents"] === {c1, feature}, ToGitObject[$Repo, "master"] === merged, readFile["f.txt"], readFile["g.txt"]}
+		]]
+	,
+	{True, True, "f1", "g1"}
+	,
+	TestID -> "commits-merges-MergeIntoHeadBranch"
+]
+
+
+(* With "AllowCommit" -> False, the result goes to the index and the working tree, GitMerge returns the HEAD commit, and the
+   merge is left in progress, so that the next commit is the merge commit. *)
+VerificationTest[
+	withRepo[
+		Module[{c0, feature, c1, result, status, state, c2},
+			writeFile["f.txt", "f0"]; writeFile["g.txt", "g0"];
+			c0 = GitCommit[$Repo, "c0"];
+			feature = GitCommit[$Repo, "feature", tree[<|"f.txt" -> "f1", "g.txt" -> "g0"|>], {GitSHA[c0]}];
+			GitCreateBranch[$Repo, "feature", feature];
+			writeFile["g.txt", "g1"];
+			c1 = GitCommit[$Repo, "c1"];
+			result = GitMerge[$Repo, "feature", "AllowCommit" -> False, "AllowFastForward" -> False];
+			status = GitStatus[$Repo];
+			state = GitProperties[$Repo, "State"];
+			c2 = GitCommit[$Repo, "merged"];
+			{result === c1, readFile["f.txt"], status["IndexModified"], status["Modified"], state,
+				files[c2], c2["Parents"] === {c1, feature}, ToGitObject[$Repo, "master"] === c2, GitProperties[$Repo, "State"]}
+		]]
+	,
+	{True, "f1", {"f.txt"}, {}, "Merge", <|"f.txt" -> "f1", "g.txt" -> "g1"|>, True, True, "None"}
+	,
+	TestID -> "commits-merges-AllowIndexChanges"
+]
+
+
+(* The merge commit has the parents that GitMerge would have given it: HEAD is dropped when it fast-forwards to a merged
+   head, unless fast-forwards aren't allowed. *)
+VerificationTest[
+	withRepo[
+		Module[{c0, a, b, c1, d, c2},
+			writeFile["f.txt", "f0"]; writeFile["g.txt", "g0"];
+			c0 = GitCommit[$Repo, "c0"];
+			a = GitCommit[$Repo, "a", tree[<|"f.txt" -> "f1", "g.txt" -> "g0"|>], {GitSHA[c0]}];
+			b = GitCommit[$Repo, "b", tree[<|"f.txt" -> "f0", "g.txt" -> "g1"|>], {GitSHA[c0]}];
+			GitMerge[$Repo, {a, b}, "AllowCommit" -> False];
+			c1 = GitCommit[$Repo, "c1"];
+			d = GitCommit[$Repo, "d", tree[<|"f.txt" -> "f1", "g.txt" -> "g1", "h.txt" -> "h1"|>], {GitSHA[c1]}];
+			GitMerge[$Repo, d, "AllowCommit" -> False, "AllowFastForward" -> False];
+			c2 = GitCommit[$Repo, "c2"];
+			{c1["Parents"] === {a, b}, files[c1], c2["Parents"] === {c1, d}, files[c2], readFile["h.txt"],
+				ToGitObject[$Repo, "master"] === c2, GitProperties[$Repo, "State"]}
+		]]
+	,
+	{True, <|"f.txt" -> "f1", "g.txt" -> "g1"|>, True, <|"f.txt" -> "f1", "g.txt" -> "g1", "h.txt" -> "h1"|>, "h1", True, "None"}
+	,
+	TestID -> "commits-merges-AllowIndexChangesParents"
+]
+
+
+VerificationTest[
+	withRepo[
+		Module[{c0, feature},
+			writeFile["f.txt", "f0"];
+			c0 = GitCommit[$Repo, "c0"];
+			feature = GitCommit[$Repo, "feature", tree[<|"f.txt" -> "f1"|>], {GitSHA[c0]}];
+			GitCreateBranch[$Repo, "feature", feature];
+			GitCreateBranch[$Repo, "other", c0];
+			Export[FileNameJoin[{$RepoDirectory, "f.txt"}], "local change", "Text"];
+			{
+				GitMerge[$Repo, "feature", "AllowCommit" -> False, "AllowFastForward" -> False],
+				GitProperties[$Repo, "State"],
+				GitMerge[$Repo, "feature", "other", "AllowCommit" -> False, "AllowFastForward" -> False],
+				readFile["f.txt"],
+				(* while a merge is in progress, another one isn't allowed *)
+				Export[FileNameJoin[{$RepoDirectory, "f.txt"}], "f0", "Text"];
+				Head[GitMerge[$Repo, "feature", "AllowCommit" -> False, "AllowFastForward" -> False]],
+				GitMerge[$Repo, "feature", "AllowCommit" -> False, "AllowFastForward" -> False],
+				GitProperties[$Repo, "State"]
+			}
+		]]
+	,
+	{Failure["WorkingTreeConflicts", <||>], "None", Failure["MergeNotAllowed", <||>], "local change", GitObject, Failure["MergeNotAllowed", <||>], "Merge"}
+	,
+	TestID -> "commits-merges-AllowIndexChangesFailures"
+]
+
+
+(* ::Subsection:: *)
+(*GitCherryPick*)
+
+
+VerificationTest[
+	withRepo[
+		Module[{m0, m1, picked, result},
+			m0 = commit[<|"a" -> "a0", "b" -> "b0"|>, {}];
+			m1 = commit[<|"a" -> "a1", "b" -> "b0"|>, {m0}];
+			picked = commit[<|"a" -> "a0", "b" -> "b0", "c" -> "c1"|>, {m0},
+				"AuthorSignature" -> <|"Name" -> "Picker", "Email" -> "picker@example.com"|>];
+			result = GitCherryPick[$Repo, picked, m1, "picked"];
+			{files[result], result["Parents"] === {m1}, result["Author"]["Name"], ToGitObject[$Repo, "picked"] === result}
+		], "Bare" -> True]
+	,
+	{<|"a" -> "a1", "b" -> "b0", "c" -> "c1"|>, True, "Picker", True}
+	,
+	TestID -> "commits-merges-CherryPick"
+]
+
+
+VerificationTest[
+	withRepo[
+		Module[{m0, m1, picked},
+			m0 = commit[<|"a" -> "a0"|>, {}];
+			m1 = commit[<|"a" -> "a1"|>, {m0}];
+			picked = commit[<|"a" -> "aP"|>, {m0}];
+			{GitCherryPick[$Repo, picked, m1, "None"], GitCherryPick[$Repo, m0, m1, "None"], GitCherryPick[$Repo, "nonexistent", m1, "None"]}
+		], "Bare" -> True]
+	,
+	{$Failed, $Failed, $Failed}
+	,
+	{GitCherryPick::gitoperationfailed, GitCherryPick::invalidsource, GitCherryPick::badcommitish}
+	,
+	TestID -> "commits-merges-CherryPickFailures"
+]
+
+
+(* The checked-out branch can't be moved by GitCherryPick *)
+VerificationTest[
+	withRepo[
+		Module[{m0, picked},
+			writeFile["a", "a0"];
+			m0 = GitCommit[$Repo, "m0"];
+			picked = commit[<|"a" -> "a0", "c" -> "c1"|>, {m0}];
+			{GitCherryPick[$Repo, picked, m0, "master"], ToGitObject[$Repo, "master"] === m0}
+		]]
+	,
+	{$Failed, True}
+	,
+	{GitCherryPick::gitoperationfailed}
+	,
+	TestID -> "commits-merges-CherryPickCheckedOutBranch"
+]
+
+
+(* GitCherryPick[repo, commit, branch] applies the commit to the index and the working tree *)
+VerificationTest[
+	withRepo[
+		Module[{m0, picked},
+			writeFile["a", "a0"];
+			m0 = GitCommit[$Repo, "m0"];
+			picked = commit[<|"a" -> "a0", "c" -> "c1"|>, {m0}];
+			{GitCherryPick[$Repo, picked, "master"], readFile["c"], GitStatus[$Repo]["IndexNew"], GitCherryPick[$Repo, "nonexistent", "master"]}
+		]]
+	,
+	{True, "c1", {"c"}, False}
+	,
+	{GitCherryPick::badcommitish}
+	,
+	TestID -> "commits-merges-CherryPickIntoWorkingTree"
+]
+
+
+(* ::Subsection:: *)
+(*Commits and signatures*)
+
+
+VerificationTest[
+	withRepo[
+		Module[{c1, c2},
+			c1 = GitCommit[$Repo, "root", tree[<|"a" -> "a0"|>], None];
+			c2 = GitCommit[$Repo, "root", tree[<|"a" -> "a1"|>], {}];
+			{c1["Parents"], c2["Parents"], GitCommitQ[c1], GitCommitQ[c2]}
+		], "Bare" -> True]
+	,
+	{{}, {}, True, True}
+	,
+	TestID -> "commits-merges-RootCommitParents"
+]
+
+
+(* A DateObject is read in its own time zone. The SHA of the commit pins down the times and offsets it stores. *)
+VerificationTest[
+	withRepo[
+		Module[{t, c, raw},
+			t = tree[<|"a" -> "a0"|>];
+			c = GitCommit[$Repo, "commit", t, None,
+				"AuthorSignature" -> <|"Name" -> "Author", "Email" -> "author@example.com",
+					"TimeStamp" -> DateObject[{2020, 1, 1, 12, 0, 0}, TimeZone -> 5.5]|>,
+				"CommitterSignature" -> <|"Name" -> "Committer", "Email" -> "committer@example.com",
+					"TimeStamp" -> DateObject[{2021, 6, 30, 23, 59, 59.75}, TimeZone -> -3]|>];
+			raw = StringJoin[
+				"tree ", t[[1]], "\n",
+				"author Author <author@example.com> ", ToString[UnixTime[DateObject[{2020, 1, 1, 6, 30, 0}, TimeZone -> 0]]], " +0530\n",
+				"committer Committer <committer@example.com> ", ToString[UnixTime[DateObject[{2021, 7, 1, 2, 59, 59}, TimeZone -> 0]]], " -0300\n",
+				"\n",
+				"commit"];
+			GitSHA[c] === Hash[StringToByteArray["commit " <> ToString[StringLength[raw]] <> FromCharacterCode[0] <> raw], "SHA1", "HexString"]
+		], "Bare" -> True]
+	,
+	True
+	,
+	TestID -> "commits-merges-SignatureTimeZone"
+]
+
+
+(* A signature read from a commit gives the same signature back. *)
+VerificationTest[
+	withRepo[
+		Module[{author, committer, c1, c2},
+			author = <|"Name" -> "Author", "Email" -> "author@example.com", "TimeStamp" -> DateObject[{2020, 1, 1, 12, 0, 0}, TimeZone -> 5.5]|>;
+			committer = <|"Name" -> "Committer", "Email" -> "committer@example.com", "TimeStamp" -> DateObject[{2021, 6, 30, 23, 59, 59}, TimeZone -> -3]|>;
+			c1 = commit[<|"a" -> "a0"|>, {}, "AuthorSignature" -> author, "CommitterSignature" -> committer];
+			c2 = commit[<|"a" -> "a1"|>, {c1}, "AuthorSignature" -> c1["Author"], "CommitterSignature" -> c1["Committer"]];
+			{
+				UnixTime[c1["Author"]["TimeStamp"]] == UnixTime[author["TimeStamp"]], c1["Author"]["TimeStamp"]["TimeZone"] == 5.5,
+				UnixTime[c1["Committer"]["TimeStamp"]] == UnixTime[committer["TimeStamp"]], c1["Committer"]["TimeStamp"]["TimeZone"] == -3,
+				c2["Author"] === c1["Author"], c2["Committer"] === c1["Committer"]
+			}
+		], "Bare" -> True]
+	,
+	{True, True, True, True, True, True}
+	,
+	TestID -> "commits-merges-SignatureRoundTrip"
+]
+
+
+(* libgit2 writes the time of a signature as an unsigned 32-bit number, so other times are rejected rather than stored wrongly. *)
+VerificationTest[
+	withRepo[
+		Module[{t, signature, commitAt, sha},
+			t = tree[<|"a" -> "a0"|>];
+			signature[date_] := <|"Name" -> "A", "Email" -> "a@example.com", "TimeStamp" -> date|>;
+			commitAt[date_] := GitCommit[$Repo, "m", t, None, "AuthorSignature" -> signature[date], "CommitterSignature" -> signature[date]];
+			sha[time_Integer, zone_String] := With[{raw = StringJoin[
+					"tree ", t[[1]], "\n",
+					"author A <a@example.com> ", ToString[time], " ", zone, "\n",
+					"committer A <a@example.com> ", ToString[time], " ", zone, "\n",
+					"\n",
+					"m"]},
+				Hash[StringToByteArray["commit " <> ToString[StringLength[raw]] <> FromCharacterCode[0] <> raw], "SHA1", "HexString"]];
+			{
+				GitSHA[commitAt[DateObject[{1970, 1, 1, 0, 0, 0}, TimeZone -> 0]]] === sha[0, "+0000"],
+				GitSHA[commitAt[DateObject[{2106, 2, 7, 6, 28, 15}, TimeZone -> 0]]] === sha[2^32 - 1, "+0000"],
+				GitSHA[commitAt[DateObject[{2000, 2, 29, 13, 0, 0}, TimeZone -> 1]]] === sha[UnixTime[DateObject[{2000, 2, 29, 12, 0, 0}, TimeZone -> 0]], "+0100"],
+				commitAt[DateObject[{1970, 1, 1, 1, 59, 59}, TimeZone -> 2]],
+				commitAt[DateObject[{2106, 2, 7, 6, 28, 16}, TimeZone -> 0]]
+			}
+		], "Bare" -> True]
+	,
+	{True, True, True, $Failed, $Failed}
+	,
+	{GitCommit::badsignature, GitCommit::badsignature}
+	,
+	TestID -> "commits-merges-SignatureTimeRange"
+]
+
+
+(* Without a TimeStamp, the signature has the current time. *)
+VerificationTest[
+	withRepo[
+		Module[{c, start = UnixTime[]},
+			c = commit[<|"a" -> "a0"|>, {}, "AuthorSignature" -> <|"Name" -> "j", "Email" -> "k"|>];
+			{c["Author"]["Name"], c["Author"]["Email"], Abs[UnixTime[c["Author"]["TimeStamp"]] - start] <= 60}
+		], "Bare" -> True]
+	,
+	{"j", "k", True}
+	,
+	TestID -> "commits-merges-SignatureWithoutTimeStamp"
+]
+
+
+(* Signatures given explicitly must be valid: they aren't replaced by the default identity. *)
+VerificationTest[
+	withRepo[
+		Module[{t = tree[<|"a" -> "a0"|>]},
+			{
+				GitCommit[$Repo, "m", t, None, "AuthorSignature" -> <|"Name" -> "x"|>],
+				GitCommit[$Repo, "m", t, None, "CommitterSignature" -> <||>]
+			}
+		], "Bare" -> True]
+	,
+	{$Failed, $Failed}
+	,
+	{GitCommit::badsignature, GitCommit::badsignature}
+	,
+	TestID -> "commits-merges-IncompleteSignatures"
+]
+
+
+VerificationTest[
+	withRepo[
+		Module[{t = tree[<|"a" -> "a0"|>]},
+			{
+				GitCommit[$Repo, "m", t, None, "CommitterSignature" -> <|"Name" -> "", "Email" -> "e"|>],
+				GitCommit[$Repo, "m", t, None, "AuthorSignature" -> <|"Name" -> "j", "Email" -> "k", "TimeStamp" -> "yesterday"|>]
+			}
+		], "Bare" -> True]
+	,
+	{$Failed, $Failed}
+	,
+	{GitCommit::badsignature, GitCommit::badsignature}
+	,
+	TestID -> "commits-merges-InvalidSignatures"
+]
+
+
+(* GitSignature[repo, ref] gives the author, and GitSignature[repo] the identity configured for repo. *)
+VerificationTest[
+	withRepo[
+		Module[{c},
+			c = commit[<|"a" -> "a0"|>, {},
+				"AuthorSignature" -> <|"Name" -> "Author", "Email" -> "author@example.com"|>,
+				"CommitterSignature" -> <|"Name" -> "Committer", "Email" -> "committer@example.com"|>];
+			{GitSignature[$Repo, GitSHA[c]]["Name"], c["Committer"]["Name"]}
+		], "Bare" -> True]
+	,
+	{"Author", "Committer"}
+	,
+	TestID -> "commits-merges-GitSignatureOfCommit"
+]
+
+
+VerificationTest[
+	withRepo[
+		Module[{config = FileNameJoin[{$RepoDirectory, ".git", "config"}], stream, c},
+			GitClose[$Repo];
+			stream = OpenAppend[config];
+			WriteString[stream, "[user]\n\tname = Repo User\n\temail = repo-user@example.com\n"];
+			Close[stream];
+			$Repo = GitOpen[$RepoDirectory];
+			c = GitCommit[$Repo, "m", tree[<|"a" -> "a0"|>], None];
+			{GitSignature[$Repo][[{"Name", "Email"}]], c["Author"]["Name"], c["Committer"]["Name"]}
+		]]
+	,
+	{<|"Name" -> "Repo User", "Email" -> "repo-user@example.com"|>, "Repo User", "Repo User"}
+	,
+	TestID -> "commits-merges-GitSignatureOfRepo"
+]
+
+
+Quiet[DeleteDirectory[$MergeTestRoot, DeleteContents->True]];
+
+
+EndTestSection[]

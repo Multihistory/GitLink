@@ -68,3 +68,6 @@ GitLink`Private`handleConflicts::conflict = "The \"ChooseBothArguments\" conflic
 GitLink`Private`handleConflicts::signednb = "Signed notebooks cannot be merged.";
 GitLink`Private`handleConflicts::nbmergefail = "The \"StandardNotebookMerge\" conflict function could not merge the notebooks.";
 GitLink`Private`conflictHandler::unknownmergetype = "\"`1`\" is not a known conflict function.";
+
+(* commits-merges *)
+General::badsignature = "The value of the \"`1`\" option is not a valid signature. Use Automatic, the result of GitSignature, or an Association with string values for \"Name\" and \"Email\" and an optional DateObject for \"TimeStamp\".";
