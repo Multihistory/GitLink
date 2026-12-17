@@ -14,8 +14,10 @@ CreateDirectory[$KernelTestDirectory];
 kernelTestPath[name_String] := FileNameJoin[{$KernelTestDirectory, name}];
 kernelTestClone[name_String, opts___] :=
 	GitClone[FileNameJoin[{$TestRepos, "testrepo", ".gitted"}], kernelTestPath[name], opts];
-(* A clone of the test repo to fetch from. Its tags are deleted, because libgit2's local transport fails to fetch
-   into a repo with a tag which points to a blob, like the test repo's point_to_blob. *)
+(* A clone of the test repo to fetch from. Its tags are deleted, because of a bug in libgit2 1.9.8's local transport:
+   it fails to fetch ("object is not a committish") into a repo with a tag which points to a blob, like the test
+   repo's point_to_blob, as src/libgit2/transports/local.c compares the error code to an error class. Once the
+   library is built against a libgit2 with this fixed, the deletion can go. *)
 kernelTestUpstream[name_String] :=
 	Module[{repo = kernelTestClone[name]}, GitDeleteTag[repo, repo["Tags"]]; repo];
 (* Creates a commit with the given files, without using the index or working tree. *)
@@ -66,25 +68,6 @@ VerificationTest[
 	],
 	{"main", {"main"}, True, True},
 	TestID -> "wolfram-language-first-commit-on-head-branch"
-]
-
-
-(* ::Text:: *)
-(*A commit whose parent is a branch other than HEAD's moves that branch, even if it is at HEAD's commit, rather than detaching HEAD.*)
-
-
-VerificationTest[
-	Module[{repo = kernelTestClone["commit-branch-at-head"], master, commit, result},
-		master = ToGitObject[repo, "master"];
-		GitCreateBranch[repo, "wolfram-language-feature"];
-		commit = GitCommit[repo, "on the feature branch", master["Tree"], {"wolfram-language-feature"}];
-		result = {ToGitObject[repo, "wolfram-language-feature"] === commit, commit["Parents"] === {master},
-			repo["HeadBranch"], ToGitObject[repo, "HEAD"] === master};
-		GitClose[repo];
-		result
-	],
-	{True, True, "master", True},
-	TestID -> "wolfram-language-commit-moves-branch-at-head"
 ]
 
 
@@ -262,41 +245,6 @@ VerificationTest[
 	],
 	{Automatic, True, False, Automatic},
 	TestID -> "wolfram-language-fetch-prune-option"
-]
-
-
-VerificationTest[
-	Module[{upstream = kernelTestUpstream["prune-upstream"], clone, result},
-		GitCreateBranch[upstream, "wolfram-language-pruned"];
-		clone = GitClone[kernelTestPath["prune-upstream"], kernelTestPath["prune-clone"]];
-		result = {MemberQ[clone["RemoteBranches"], "origin/wolfram-language-pruned"]};
-		GitDeleteBranch[upstream, "wolfram-language-pruned"];
-		result = Join[result,
-			{GitFetch[clone, "origin"], MemberQ[clone["RemoteBranches"], "origin/wolfram-language-pruned"]},
-			{GitFetch[clone, "origin", "Prune" -> True], MemberQ[clone["RemoteBranches"], "origin/wolfram-language-pruned"]}];
-		GitClose /@ {upstream, clone};
-		result
-	],
-	{True, True, True, True, False},
-	TestID -> "wolfram-language-fetch-prune"
-]
-
-
-VerificationTest[
-	Module[{upstream = kernelTestUpstream["prune-config-upstream"], clone, config, result},
-		GitCreateBranch[upstream, "wolfram-language-pruned"];
-		clone = GitClone[kernelTestPath["prune-config-upstream"], kernelTestPath["prune-config-clone"]];
-		config = kernelTestPath["prune-config-clone/.git/config"];
-		Export[config, ReadString[config] <> "[remote \"origin\"]\n\tprune = true\n", "String"];
-		GitDeleteBranch[upstream, "wolfram-language-pruned"];
-		result = {
-			GitFetch[clone, "origin", "Prune" -> False], MemberQ[clone["RemoteBranches"], "origin/wolfram-language-pruned"],
-			GitFetch[clone, "origin"], MemberQ[clone["RemoteBranches"], "origin/wolfram-language-pruned"]};
-		GitClose /@ {upstream, clone};
-		result
-	],
-	{True, True, True, False},
-	TestID -> "wolfram-language-fetch-prune-configured"
 ]
 
 

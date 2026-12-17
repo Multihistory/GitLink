@@ -596,8 +596,7 @@ GitCommit[repo_GitRepo, log_String, tree_, parents_List, opts:OptionsPattern[]] 
 				0,
 			indexTree === resolvedTree && isHeadBranch[repo, parents[[1]]],
 				GitMoveBranch[repo["HeadBranch"], result],
-			(* detached, or a commit given by SHA; another branch at HEAD's commit is moved below *)
-			indexTree === resolvedTree && !GitBranchQ[repo, parents[[1]]] && ToGitObject[repo, parents[[1]]] === ToGitObject[repo, "HEAD"],
+			indexTree === resolvedTree && ToGitObject[repo, parents[[1]]] === ToGitObject[repo, "HEAD"], (* detached *)
 				GL`GitSetHead[repo["GitDirectory"], GitSHA[result]],
 			isHeadBranch[repo, parents[[1]]],
 				relocateHeadBranchIfItExists[repo, result, GitCommit],
