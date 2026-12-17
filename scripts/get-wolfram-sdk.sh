@@ -7,7 +7,8 @@
 # The destination gets the same layout as a Wolfram installation (SystemFiles/IncludeFiles/C and
 # SystemFiles/Links/MathLink/DeveloperKit/<SystemID>/CompilerAdditions), so pass it to CMake as WOLFRAM_INSTALLATION.
 #
-# Linux needs Docker (the files are taken from the wolframresearch/wolframengine image). macOS downloads the .dmg.
+# Linux needs Docker: the files are taken from the image WOLFRAM_SDK_IMAGE, by default
+# wolframresearch/wolframengine:<version> (CI sets it to that image pinned by digest). macOS downloads the .dmg.
 # Windows downloads and silently installs the Engine (in Git Bash, as administrator), then copies the files.
 
 set -euo pipefail
@@ -43,7 +44,7 @@ trap cleanup EXIT
 
 case "${systemID}" in
 Linux-x86-64)
-  image="wolframresearch/wolframengine:${version}"
+  image="${WOLFRAM_SDK_IMAGE:-wolframresearch/wolframengine:${version}}"
   docker pull --quiet "${image}"
   installation="$(docker run --rm --entrypoint /bin/sh "${image}" -c \
     'ls -d /usr/local/Wolfram/*/*/SystemFiles/IncludeFiles/C | head -n 1 | sed "s|/SystemFiles/IncludeFiles/C\$||"')"
@@ -61,8 +62,8 @@ Linux-x86-64)
   ;;
 MacOSX-ARM64 | MacOSX-x86-64)
   download Mac "${work}/WolframEngine.dmg"
-  hdiutil attach -nobrowse -readonly -noverify -noautoopen -mountpoint "${work}/mount" "${work}/WolframEngine.dmg" \
-    >/dev/null
+  # (hdiutil verifies the image's checksums before mounting it.)
+  hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "${work}/mount" "${work}/WolframEngine.dmg" >/dev/null
   # The Engine keeps the installation in Wolfram Engine.app/Contents/Resources/Wolfram Player.app.
   includeDirectory="$(find "${work}/mount" -maxdepth 10 -type d -path "*/Contents/SystemFiles/IncludeFiles/C" \
     -print -quit)"
