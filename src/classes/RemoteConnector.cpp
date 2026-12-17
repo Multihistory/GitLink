@@ -16,6 +16,7 @@
 #include "WolframLibrary.h"
 #include "MLHelper.h"
 #include "PathString.h"
+#include "WindowsPaths.h"
 #include "git2/sys/errors.h"
 
 #if WIN
@@ -23,17 +24,6 @@
 #endif
 
 #if WIN
-static std::wstring WideFromUTF8(const std::string& str)
-{
-	int len = MultiByteToWideChar(CP_UTF8, 0, str.c_str(), -1, NULL, 0);
-	if (len <= 0)
-		return std::wstring();
-	std::wstring wide(len, L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, str.c_str(), -1, &wide[0], len);
-	wide.resize(len - 1);
-	return wide;
-}
-
 /// Converts to the ANSI code page, unless that would lose characters.
 static bool AnsiFromWide(const std::wstring& wide, std::string& ansi)
 {

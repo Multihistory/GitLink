@@ -12,6 +12,8 @@ cmake_minimum_required(VERSION 3.16)
 #     automatically in the usual places if not given.
 #   GITLINK_SYSTEM_ID: the Wolfram SystemID to build for. Defaults to the one of the target platform.
 #   GITLINK_DEPS_DIR: where scripts/build-deps.sh installed the dependencies. Defaults to build/deps/<SystemID>.
+#   GITLINK_BUILD_TESTS: also build windowsPathsTest, the test of src/classes/WindowsPaths.cpp, which CI runs on
+#     Windows (see tests/WindowsPathsTest.cpp). Off by default.
 
 if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
   # Must be set before project(). Keep in sync with scripts/build-deps.sh. (10.13 is the oldest deployment target
@@ -189,4 +191,21 @@ else()
     "-Wl,--as-needed")
   find_package(Threads REQUIRED)
   target_link_libraries(gitLink PRIVATE Threads::Threads ${CMAKE_DL_LIBS} rt)
+endif()
+
+# Tests
+
+option(GITLINK_BUILD_TESTS "Build windowsPathsTest" OFF)
+if(GITLINK_BUILD_TESTS)
+  add_executable(windowsPathsTest tests/WindowsPathsTest.cpp src/classes/WindowsPaths.cpp)
+  set_target_properties(windowsPathsTest PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+  target_include_directories(windowsPathsTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/classes")
+  if(WIN32)
+    target_compile_definitions(windowsPathsTest PRIVATE WIN _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+  if(MSVC)
+    target_compile_options(windowsPathsTest PRIVATE /W3 /EHsc /utf-8 /permissive-)
+  else()
+    target_compile_options(windowsPathsTest PRIVATE -Wall)
+  endif()
 endif()
