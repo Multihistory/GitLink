@@ -567,13 +567,16 @@ GitClone[uri_String, localPath_String, OptionsPattern[]] :=
 
 Options[GitInit] = {"Bare" -> False, "Description" -> None, "Overwrite" -> False, "WorkingDirectory" -> None};
 
-GitInit[path_String, opts:OptionsPattern[]] := Catch[Module[{result},
+GitInit[path_String, opts:OptionsPattern[]] := Catch[Module[{result, directory = ExpandFileName[path]},
+	(* ExpandFileName gives $Failed, with a message, for ~name when there is no user name, which the library would take
+	   as the directory name "$Failed". *)
+	If[!StringQ[directory], Throw[$Failed, GitInit]];
 	If[GitRepoQ[path],
 		If[!TrueQ[OptionValue["Overwrite"]],
 			Message[GitInit::repoexists]; Throw[$Failed, GitInit]];
 		(* Release the repo which is about to be reinitialized. *)
 		Quiet[GitClose[GitOpen[path]]]];
-	result = GL`GitInit[ExpandFileName[path], OptionValue["WorkingDirectory"],
+	result = GL`GitInit[directory, OptionValue["WorkingDirectory"],
 		OptionValue["Bare"], OptionValue["Description"], OptionValue["Overwrite"]];
 	If[MatchQ[result, _GitRepo], PrependTo[$GitRepos, AbsoluteFileName[path] -> result]];
 	result],
