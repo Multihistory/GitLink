@@ -54,6 +54,7 @@ Major areas of GitLink which are not yet implemented include support for diff, b
 
 See the following files for more information:
 
+* [CHANGELOG.md](CHANGELOG.md) - Changes in each release, and what to do about them when upgrading
 * [COPYING.md](COPYING.md) - GitLink license
 * [CONTRIBUTING.md](CONTRIBUTING.md) - Guidelines for contributing to GitLink
 * [HowToBuild.md](HowToBuild.md) - Instructions for building, testing and releasing GitLink

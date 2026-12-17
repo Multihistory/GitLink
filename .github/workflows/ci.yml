@@ -274,6 +274,8 @@ jobs:
           \`\`\`
 
           Includes the libraries for MacOSX-ARM64, MacOSX-x86-64, Linux-x86-64 and Windows-x86-64.
+
+          See [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/CHANGELOG.md) for the changes.
           EOF
           gh release create "${GITHUB_REF_NAME}" "build/paclet/GitLink-${VERSION}.paclet" build/paclet/GitLink.paclet \
             --repo "${GITHUB_REPOSITORY}" --title "GitLink ${VERSION}" --notes-file notes.md --verify-tag
