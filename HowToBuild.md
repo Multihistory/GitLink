@@ -84,4 +84,5 @@ paclets Wolfram Research released.
 #### Updating the dependencies
 
 Change the versions and SHA-256 hashes at the top of [scripts/build-deps.sh](scripts/build-deps.sh). CI caches the
-built dependencies by the hash of that script, so it rebuilds them.
+built dependencies by the hash of that script, so it rebuilds them. If a dependency's license file changed, the
+script stops: copy the new one into [ThirdPartyLicenses](ThirdPartyLicenses), which the paclet includes.

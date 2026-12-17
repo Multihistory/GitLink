@@ -145,6 +145,16 @@ unpack() {
   tar -xzf "${downloads}/$1" -C "${sources}/$2" --strip-components 1 "${@:3}"
 }
 
+# checkLicense <directory> <license file> <copy>: checks that ThirdPartyLicenses/<copy>, which pack-paclet.sh puts
+# into the paclet, is the license of the unpacked sources, so that it's updated with them.
+checkLicense() {
+  local license="${sources}/$1/$2" copy="${repoRoot}/ThirdPartyLicenses/$3"
+  if [[ ! -f "${copy}" ]] || ! cmp -s <(tr -d '\r' <"${license}") <(tr -d '\r' <"${copy}"); then
+    echo "ThirdPartyLicenses/$3 isn't the $2 of the $1 sources. Copy it there, as the paclet must include it." >&2
+    exit 1
+  fi
+}
+
 rm -rf "${prefix:?}"
 mkdir -p "${prefix}" "${sources}"
 
@@ -152,6 +162,7 @@ echo "=== OpenSSL ${OPENSSL_VERSION} for ${systemID}"
 fetch "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" \
   "openssl-${OPENSSL_VERSION}.tar.gz" "${OPENSSL_SHA256}"
 unpack "openssl-${OPENSSL_VERSION}.tar.gz" openssl
+checkLicense openssl LICENSE.txt OpenSSL.txt
 (
   cd "${sources}/openssl"
   # no-autoload-config: GitLink's OpenSSL never reads an openssl.cnf, which could load other code (and whose
@@ -179,6 +190,7 @@ echo "=== libssh2 ${LIBSSH2_VERSION} for ${systemID}"
 fetch "https://github.com/libssh2/libssh2/releases/download/libssh2-${LIBSSH2_VERSION}/libssh2-${LIBSSH2_VERSION}.tar.gz" \
   "libssh2-${LIBSSH2_VERSION}.tar.gz" "${LIBSSH2_SHA256}"
 unpack "libssh2-${LIBSSH2_VERSION}.tar.gz" libssh2
+checkLicense libssh2 COPYING libssh2.txt
 cmake -S "${sources}/libssh2" -B "${sources}/libssh2/build" "${cmakeArgs[@]}" \
   -DBUILD_STATIC_LIBS=ON \
   -DCRYPTO_BACKEND=OpenSSL \
@@ -197,6 +209,7 @@ fetch "https://github.com/libgit2/libgit2/archive/refs/tags/v${LIBGIT2_VERSION}.
   "libgit2-${LIBGIT2_VERSION}.tar.gz" "${LIBGIT2_SHA256}"
 # Skip the tests, which have symbolic links that Git Bash can't create on Windows.
 unpack "libgit2-${LIBGIT2_VERSION}.tar.gz" libgit2 --exclude '*/tests'
+checkLicense libgit2 COPYING libgit2.txt
 # Fix a libgit2 bug: fetching over the local transport fails with "object is not a committish" when the fetching
 # repository has a tag that points to a tree or blob, because the check compares the error code to an error class.
 sed -i.orig 's/if (error == GIT_ENOTFOUND || error == GIT_ERROR_INVALID) {/if (error == GIT_ENOTFOUND || error == GIT_EPEEL || error == GIT_EINVALIDSPEC) {/' \
