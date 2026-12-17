@@ -152,6 +152,27 @@ bool MergeFactory::writeMergeState_(const git_oid& headOid)
 	return false;
 }
 
+bool MergeFactory::indexDiffersFromHead_(const git_oid& headOid) const
+{
+	git_repository* repo = repo_.repo();
+	git_commit* head = NULL;
+	git_tree* headTree = NULL;
+	git_diff* diff = NULL;
+	git_index* index = NULL;
+	bool differs = true;
+
+	// With no index given, the diff re-reads the repo's index from disk if it changed there.
+	if (git_commit_lookup(&head, repo, &headOid) == 0 && git_commit_tree(&headTree, head) == 0 &&
+		git_diff_tree_to_index(&diff, repo, headTree, NULL, NULL) == 0 && repo_.index(&index) == 0)
+		differs = (git_diff_num_deltas(diff) > 0 || git_index_has_conflicts(index));
+
+	git_index_free(index);
+	git_diff_free(diff);
+	git_tree_free(headTree);
+	git_commit_free(head);
+	return differs;
+}
+
 bool MergeFactory::initialize(MergeFactoryMergeType mergeType)
 {
 	if (!repo_.isValid())
@@ -402,7 +423,8 @@ void MergeFactory::doMerge(WolframLibraryData libData)
 		// merge --no-commit does, so that the next commit on HEAD is the merge commit (see addMergeHeads).
 		// That can only be done for the branch which is checked out, when no other merge (or the like) is
 		// in progress, and the result is its commit. (workingIndex is in memory only, so it can't be
-		// written itself.)
+		// written itself.) Like git, refuse if the index has changes (staged files, or conflicts): the merge
+		// commit would include them, and a SAFE checkout can overwrite a staged file.
 		git_oid headOid;
 		git_checkout_options checkoutOpts;
 		git_checkout_options_init(&checkoutOpts, GIT_CHECKOUT_OPTIONS_VERSION);
@@ -410,6 +432,8 @@ void MergeFactory::doMerge(WolframLibraryData libData)
 		if (!destIsHead_() || git_repository_is_bare(repo) || repo_.operationInProgress() ||
 			git_reference_name_to_id(&headOid, repo, "HEAD") != 0)
 			resultFailureType_ = "MergeNotAllowed";
+		else if (indexDiffersFromHead_(headOid))
+			resultFailureType_ = "IndexConflicts";
 		else if (!writeMergeState_(headOid))
 			resultFailureType_ = "GitWriteFailed";
 		else if (git_checkout_index(repo, workingIndex, &checkoutOpts) != 0)

@@ -76,6 +76,9 @@ private:
 	// Records a merge into HEAD which is left for the user to commit (MERGE_HEAD and MERGE_MODE)
 	bool writeMergeState_(const git_oid& headOid);
 
+	// Whether the repo's index has changes from the tree of the commit headOid, or conflicts (or can't be read)
+	bool indexDiffersFromHead_(const git_oid& headOid) const;
+
 	bool resolveConflictsWithUserFunction_(WolframLibraryData libData, git_index* index,
 		const git_index_entry* ancestor, const git_index_entry* ours, const git_index_entry* theirs);
 	void putConflictData_(MLHelper& helper, const char* input, const git_index_entry* entry);

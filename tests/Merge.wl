@@ -377,6 +377,50 @@ VerificationTest[
 ]
 
 
+(* Like git, an index-only merge isn't done while the index has changes: the merge commit included them, and a staged file
+   which the merge changes was overwritten if its working tree file was the one of HEAD. *)
+VerificationTest[
+	withRepo[
+		Module[{c0, feature, merge, indexChanges},
+			writeFile["f.txt", "f0"]; writeFile["s.txt", "s0"];
+			c0 = GitCommit[$Repo, "c0"];
+			feature = GitCommit[$Repo, "feature", tree[<|"f.txt" -> "f1", "s.txt" -> "s0"|>], {GitSHA[c0]}];
+			GitCreateBranch[$Repo, "feature", feature];
+			merge[] := GitMerge[$Repo, "feature", "AllowCommit" -> False, "AllowFastForward" -> False];
+			indexChanges[] := Values[GitStatus[$Repo][[{"Modified", "IndexModified"}]]];
+			{
+				(* a staged change to another file *)
+				writeFile["s.txt", "s-staged"];
+				merge[],
+				GitProperties[$Repo, "State"],
+				FileExistsQ[FileNameJoin[{$Repo["GitDirectory"], "MERGE_HEAD"}]],
+				indexChanges[],
+				readFile["f.txt"],
+				(* a staged change to the file the merge changes, whose working tree file is HEAD's *)
+				GitReset[$Repo, "s.txt"];
+				Export[FileNameJoin[{$RepoDirectory, "s.txt"}], "s0", "Text"];
+				writeFile["f.txt", "f-staged"];
+				Export[FileNameJoin[{$RepoDirectory, "f.txt"}], "f0", "Text"];
+				merge[],
+				indexChanges[],
+				(* without them, the merge is done *)
+				GitReset[$Repo, "f.txt"];
+				merge[] === c0,
+				GitProperties[$Repo, "State"],
+				readFile["f.txt"]
+			}
+		]]
+	,
+	{
+		Failure["IndexConflicts", <||>], "None", False, {{}, {"s.txt"}}, "f0",
+		Failure["IndexConflicts", <||>], {{"f.txt"}, {"f.txt"}},
+		True, "Merge", "f1"
+	}
+	,
+	TestID -> "commits-merges-AllowIndexChangesStagedChanges"
+]
+
+
 (* A merge left in progress doesn't survive a checkout of another branch, as with git checkout: the next commit on that
    branch was made a merge of the old merge heads. *)
 VerificationTest[
