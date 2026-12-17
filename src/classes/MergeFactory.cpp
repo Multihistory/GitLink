@@ -9,7 +9,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <string>
 #include <vector>
+#if WIN
+#include <filesystem>
+#endif
 
 #include "mathlink.h"
 #include "WolframLibrary.h"
@@ -45,6 +49,107 @@ static void addMergeStrategy(const MLExpr& strategy, int& mergeFlags)
 		mergeFlags |= GIT_MERGE_FILE_DIFF_PATIENCE;
 	else if (strcmp(value, "Minimal") == 0)
 		mergeFlags |= GIT_MERGE_FILE_DIFF_MINIMAL;
+}
+
+// Opens the file name in the git directory of repo (like MERGE_HEAD, which libgit2 has no API to write)
+static FILE* openGitDirFile(git_repository* repo, const char* name, const char* mode)
+{
+	std::string path = std::string(git_repository_path(repo)) + name;
+#if WIN
+	// the path is UTF-8, which fopen doesn't take on Windows
+	std::wstring wideMode(mode, mode + strlen(mode));
+	return _wfopen(std::filesystem::u8path(path).c_str(), wideMode.c_str());
+#else
+	return fopen(path.c_str(), mode);
+#endif
+}
+
+static bool writeGitDirFile(git_repository* repo, const char* name, const std::string& contents)
+{
+	FILE* file = openGitDirFile(repo, name, "wb");
+	if (file == NULL)
+		return false;
+	bool success = (fwrite(contents.data(), 1, contents.size(), file) == contents.size());
+	return (fclose(file) == 0) && success;
+}
+
+// The contents of the file name in the git directory of repo, or "" if there is no such file
+static std::string readGitDirFile(git_repository* repo, const char* name)
+{
+	std::string contents;
+	FILE* file = openGitDirFile(repo, name, "rb");
+	if (file)
+	{
+		char buffer[256];
+		size_t length;
+		while ((length = fread(buffer, 1, sizeof(buffer), file)) > 0)
+			contents.append(buffer, length);
+		fclose(file);
+	}
+	return contents;
+}
+
+static int appendOid(const git_oid* oid, void* payload)
+{
+	static_cast<std::vector<git_oid>*>(payload)->push_back(*oid);
+	return 0;
+}
+
+bool MergeFactory::addMergeHeads(const GitLinkRepository& repo, GitLinkCommitDeque& parents)
+{
+	git_repository* r = repo.repo();
+	git_oid headOid;
+	std::vector<git_oid> heads;
+
+	if (!repo.isValid() || parents.size() != 1 || git_repository_state(r) != GIT_REPOSITORY_STATE_MERGE ||
+		git_reference_name_to_id(&headOid, r, "HEAD") != 0 || !git_oid_equal(parents.front().oid(), &headOid))
+		return false;
+	heads.push_back(headOid);
+	if (git_repository_mergehead_foreach(r, appendOid, &heads) != 0)
+		return false;
+
+	// Like git commit, drop duplicate heads, and unless the merge doesn't allow fast-forwards (MERGE_MODE
+	// is no-ff), drop the heads which are ancestors of others (like HEAD, when it can be fast-forwarded to
+	// one of the merged heads).
+	bool noFastForward = (readGitDirFile(r, "MERGE_MODE").find("no-ff") != std::string::npos);
+	GitLinkCommitDeque mergeParents;
+	for (size_t i = 0; i < heads.size(); i++)
+	{
+		bool isRedundant = false;
+		for (size_t j = 0; j < heads.size() && !isRedundant; j++)
+		{
+			if (j == i)
+				continue;
+			if (git_oid_equal(&heads[i], &heads[j]))
+				isRedundant = (j < i);
+			else
+				isRedundant = !noFastForward && git_graph_descendant_of(r, &heads[j], &heads[i]) == 1;
+		}
+		if (!isRedundant)
+		{
+			mergeParents.push_back(GitLinkCommit(repo, &heads[i]));
+			if (!mergeParents.back().isValid())
+				return false;
+		}
+	}
+	parents = mergeParents;
+	return true;
+}
+
+bool MergeFactory::writeMergeState_(const git_oid& headOid)
+{
+	git_repository* repo = repo_.repo();
+	std::string mergeHeads;
+	for (GitLinkCommit& c : strippedMergeSources_)
+		if (!git_oid_equal(c.oid(), &headOid))
+			mergeHeads += std::string(git_oid_tostr_s(c.oid())) + "\n";
+
+	// as git merge writes them, and MERGE_HEAD last, since it's what puts the repo in the merge state
+	if (writeGitDirFile(repo, "MERGE_MODE", allowFastForward_ ? "" : "no-ff") &&
+		writeGitDirFile(repo, "MERGE_HEAD", mergeHeads))
+		return true;
+	git_repository_state_cleanup(repo);
+	return false;
 }
 
 bool MergeFactory::initialize(MergeFactoryMergeType mergeType)
@@ -285,17 +390,25 @@ void MergeFactory::doMerge(WolframLibraryData libData)
 	}
 	else if (allowIndexChanges_)
 	{
-		// Store the result in the index and the working tree, leaving the commit to the user. That
-		// can only be done for the branch which is checked out, and the result is its commit.
-		// (workingIndex is in memory only, so it can't be written itself.)
+		// Store the result in the index and the working tree, and leave the merge in progress, like git
+		// merge --no-commit does, so that the next commit on HEAD is the merge commit (see addMergeHeads).
+		// That can only be done for the branch which is checked out, when no other merge (or the like) is
+		// in progress, and the result is its commit. (workingIndex is in memory only, so it can't be
+		// written itself.)
 		git_oid headOid;
 		git_checkout_options checkoutOpts;
 		git_checkout_options_init(&checkoutOpts, GIT_CHECKOUT_OPTIONS_VERSION);
 		checkoutOpts.checkout_strategy = GIT_CHECKOUT_SAFE;
-		if (!destIsHead_() || git_repository_is_bare(repo) || git_reference_name_to_id(&headOid, repo, "HEAD") != 0)
+		if (!destIsHead_() || git_repository_is_bare(repo) || git_repository_state(repo) != GIT_REPOSITORY_STATE_NONE ||
+			git_reference_name_to_id(&headOid, repo, "HEAD") != 0)
 			resultFailureType_ = "MergeNotAllowed";
+		else if (!writeMergeState_(headOid))
+			resultFailureType_ = "GitWriteFailed";
 		else if (git_checkout_index(repo, workingIndex, &checkoutOpts) != 0)
+		{
+			git_repository_state_cleanup(repo);
 			resultFailureType_ = "WorkingTreeConflicts";
+		}
 		else
 		{
 			resultSuccess_ = true;

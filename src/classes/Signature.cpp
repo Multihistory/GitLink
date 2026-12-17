@@ -7,6 +7,8 @@
  */
 
 #include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
 #include <math.h>
 #include <time.h>
 
@@ -22,10 +24,26 @@
 #include "RepoInterface.h"
 
 
+/// The number of days from 1970-01-01 to a date of the proleptic Gregorian calendar (negative before it). The month
+/// can be out of range (it is normalized), and so can the day. Unlike timegm (which Windows lacks) and _mkgmtime
+/// (which fails before 1970), it works for any date. (H. Hinnant's days_from_civil, with years starting in March.)
+static git_time_t daysFromCivil(git_time_t year, git_time_t month, git_time_t day)
+{
+	year += (month >= 1) ? (month - 1) / 12 : -((12 - month) / 12);
+	month = ((month - 1) % 12 + 12) % 12 + 1;
+	year -= (month <= 2);
+	const git_time_t era = (year >= 0 ? year : year - 399) / 400;
+	const git_time_t yearOfEra = year - era * 400;
+	const git_time_t dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
+	const git_time_t dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear;
+	return era * 146097 + dayOfEra - 719468;
+}
+
 /// Converts the date list of a DateObject to a git time. The date list is the wall-clock time in the
 /// DateObject's own time zone, which is either numeric (the normalized form
 /// DateObject[{y, m, d, h, min, s}, "Instant", "Gregorian", tz], or TimeZone -> tz), or else (for
-/// a named time zone, which can't be resolved here) taken to be the local time zone.
+/// a named time zone, which can't be resolved here) taken to be the local time zone. Fails for times
+/// which a commit can't store.
 static bool gitTimeFromDateObject(const MLExpr& dateExpr, git_time_t& time, int& offset)
 {
 	if (!dateExpr.testHead("DateObject") || dateExpr.length() < 1)
@@ -35,29 +53,27 @@ static bool gitTimeFromDateObject(const MLExpr& dateExpr, git_time_t& time, int&
 	if (dateLength < 1)
 		return false;
 
-	struct tm fields = { 0, 0, 0, 1, 0, 0, 0, 0, -1};
-	fields.tm_year = dateList.part(1).asInt() - 1900;
-	if (dateLength >= 2)
-		fields.tm_mon = dateList.part(2).asInt() - 1;
-	if (dateLength >= 3)
-		fields.tm_mday = dateList.part(3).asInt();
+	int year = dateList.part(1).asInt();
+	int month = (dateLength >= 2) ? dateList.part(2).asInt() : 1;
+	int day = (dateLength >= 3) ? dateList.part(3).asInt() : 1;
+	int hour = 0, minute = 0, second = 0;
 	if (dateLength >= 4)
 	{
-		fields.tm_hour = dateList.part(4).asInt();
+		hour = dateList.part(4).asInt();
 		if (dateLength >= 5)
-			fields.tm_min = dateList.part(5).asInt();
+			minute = dateList.part(5).asInt();
 		if (dateLength >= 6)
-			fields.tm_sec = (int) floor(dateList.part(6).asDouble()); // like UnixTime, drop fractions of a second
+			second = (int) floor(dateList.part(6).asDouble()); // like UnixTime, drop fractions of a second
 	}
 	else if (dateExpr.length() >= 2 && dateExpr.part(2).testHead("TimeObject") && dateExpr.part(2).part(1).isList())
 	{
 		MLExpr timeList = dateExpr.part(2).part(1);
 		if (timeList.length() >= 1)
-			fields.tm_hour = timeList.part(1).asInt();
+			hour = timeList.part(1).asInt();
 		if (timeList.length() >= 2)
-			fields.tm_min = timeList.part(2).asInt();
+			minute = timeList.part(2).asInt();
 		if (timeList.length() >= 3)
-			fields.tm_sec = (int) floor(timeList.part(3).asDouble());
+			second = (int) floor(timeList.part(3).asDouble());
 	}
 
 	bool haveTimeZone = false;
@@ -83,26 +99,36 @@ static bool gitTimeFromDateObject(const MLExpr& dateExpr, git_time_t& time, int&
 		}
 	}
 
-	// The fields, read as UTC. timegm and mktime normalize their argument, so each gets a copy.
-	struct tm utcFields = fields;
-#if WIN
-	time_t fieldsAsUTC = _mkgmtime(&utcFields);
-#else
-	time_t fieldsAsUTC = timegm(&utcFields);
-#endif
+	// the fields, read as UTC
+	git_time_t fieldsAsUTC = daysFromCivil(year, month, day) * 86400 + (git_time_t) hour * 3600 + minute * 60 + second;
 	if (haveTimeZone)
 	{
-		time = (git_time_t) fieldsAsUTC - (git_time_t) llround(timeZone * 3600.);
+		time = fieldsAsUTC - (git_time_t) llround(timeZone * 3600.);
 		offset = (int) lround(timeZone * 60.);
 	}
 	else
 	{
-		struct tm localFields = fields;
+		// mktime fails for times it can't represent (e.g., any before 1970 on Windows), and then it leaves
+		// tm_wday alone
+		struct tm localFields;
+		memset(&localFields, 0, sizeof(localFields));
+		localFields.tm_year = year - 1900;
+		localFields.tm_mon = month - 1;
+		localFields.tm_mday = day;
+		localFields.tm_hour = hour;
+		localFields.tm_min = minute;
+		localFields.tm_sec = second;
+		localFields.tm_wday = -1;
+		localFields.tm_isdst = -1;
 		time_t localTime = mktime(&localFields);
+		if (localTime == (time_t) -1 && localFields.tm_wday == -1)
+			return false;
 		time = (git_time_t) localTime;
-		offset = (int) ((fieldsAsUTC - localTime) / 60);
+		offset = (int) ((fieldsAsUTC - time) / 60);
 	}
-	return true;
+
+	// libgit2 writes the time of a signature as an unsigned 32-bit number
+	return time >= 0 && time <= (git_time_t) UINT32_MAX;
 }
 
 Signature::Signature()

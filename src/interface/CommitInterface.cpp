@@ -16,6 +16,7 @@
 #include "GitLinkCommit.h"
 #include "GitLinkCommitRange.h"
 #include "GitTree.h"
+#include "MergeFactory.h"
 #include "Message.h"
 #include "Signature.h"
 
@@ -101,9 +102,12 @@ EXTERN_C DLLEXPORT int GitCommit(WolframLibraryData libData, MLINK lnk)
 	}
 	else
 	{
+		bool concludesMerge = MergeFactory::addMergeHeads(repo, parents);
 		GitLinkCommit commit(repo, tree, parents, author, committer, message);
 		if (!commit.isValid())
 			commit.mlHandleError(libData, "GitCommit");
+		else if (concludesMerge)
+			git_repository_state_cleanup(repo.repo());
 		commit.write(lnk);
 	}
 

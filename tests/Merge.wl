@@ -278,10 +278,11 @@ VerificationTest[
 ]
 
 
-(* With "AllowCommit" -> False, the result goes to the index and the working tree, and GitMerge returns the HEAD commit. *)
+(* With "AllowCommit" -> False, the result goes to the index and the working tree, GitMerge returns the HEAD commit, and the
+   merge is left in progress, so that the next commit is the merge commit. *)
 VerificationTest[
 	withRepo[
-		Module[{c0, feature, c1, result, status, c2},
+		Module[{c0, feature, c1, result, status, state, c2},
 			writeFile["f.txt", "f0"]; writeFile["g.txt", "g0"];
 			c0 = GitCommit[$Repo, "c0"];
 			feature = GitCommit[$Repo, "feature", tree[<|"f.txt" -> "f1", "g.txt" -> "g0"|>], {GitSHA[c0]}];
@@ -290,13 +291,39 @@ VerificationTest[
 			c1 = GitCommit[$Repo, "c1"];
 			result = GitMerge[$Repo, "feature", "AllowCommit" -> False, "AllowFastForward" -> False];
 			status = GitStatus[$Repo];
+			state = GitProperties[$Repo, "State"];
 			c2 = GitCommit[$Repo, "merged"];
-			{result === c1, readFile["f.txt"], status["IndexModified"], status["Modified"], files[c2]}
+			{result === c1, readFile["f.txt"], status["IndexModified"], status["Modified"], state,
+				files[c2], c2["Parents"] === {c1, feature}, ToGitObject[$Repo, "master"] === c2, GitProperties[$Repo, "State"]}
 		]]
 	,
-	{True, "f1", {"f.txt"}, {}, <|"f.txt" -> "f1", "g.txt" -> "g1"|>}
+	{True, "f1", {"f.txt"}, {}, "Merge", <|"f.txt" -> "f1", "g.txt" -> "g1"|>, True, True, "None"}
 	,
 	TestID -> "commits-merges-AllowIndexChanges"
+]
+
+
+(* The merge commit has the parents that GitMerge would have given it: HEAD is dropped when it fast-forwards to a merged
+   head, unless fast-forwards aren't allowed. *)
+VerificationTest[
+	withRepo[
+		Module[{c0, a, b, c1, d, c2},
+			writeFile["f.txt", "f0"]; writeFile["g.txt", "g0"];
+			c0 = GitCommit[$Repo, "c0"];
+			a = GitCommit[$Repo, "a", tree[<|"f.txt" -> "f1", "g.txt" -> "g0"|>], {GitSHA[c0]}];
+			b = GitCommit[$Repo, "b", tree[<|"f.txt" -> "f0", "g.txt" -> "g1"|>], {GitSHA[c0]}];
+			GitMerge[$Repo, {a, b}, "AllowCommit" -> False];
+			c1 = GitCommit[$Repo, "c1"];
+			d = GitCommit[$Repo, "d", tree[<|"f.txt" -> "f1", "g.txt" -> "g1", "h.txt" -> "h1"|>], {GitSHA[c1]}];
+			GitMerge[$Repo, d, "AllowCommit" -> False, "AllowFastForward" -> False];
+			c2 = GitCommit[$Repo, "c2"];
+			{c1["Parents"] === {a, b}, files[c1], c2["Parents"] === {c1, d}, files[c2], readFile["h.txt"],
+				ToGitObject[$Repo, "master"] === c2, GitProperties[$Repo, "State"]}
+		]]
+	,
+	{True, <|"f.txt" -> "f1", "g.txt" -> "g1"|>, True, <|"f.txt" -> "f1", "g.txt" -> "g1", "h.txt" -> "h1"|>, "h1", True, "None"}
+	,
+	TestID -> "commits-merges-AllowIndexChangesParents"
 ]
 
 
@@ -311,12 +338,18 @@ VerificationTest[
 			Export[FileNameJoin[{$RepoDirectory, "f.txt"}], "local change", "Text"];
 			{
 				GitMerge[$Repo, "feature", "AllowCommit" -> False, "AllowFastForward" -> False],
+				GitProperties[$Repo, "State"],
 				GitMerge[$Repo, "feature", "other", "AllowCommit" -> False, "AllowFastForward" -> False],
-				readFile["f.txt"]
+				readFile["f.txt"],
+				(* while a merge is in progress, another one isn't allowed *)
+				Export[FileNameJoin[{$RepoDirectory, "f.txt"}], "f0", "Text"];
+				Head[GitMerge[$Repo, "feature", "AllowCommit" -> False, "AllowFastForward" -> False]],
+				GitMerge[$Repo, "feature", "AllowCommit" -> False, "AllowFastForward" -> False],
+				GitProperties[$Repo, "State"]
 			}
 		]]
 	,
-	{Failure["WorkingTreeConflicts", <||>], Failure["MergeNotAllowed", <||>], "local change"}
+	{Failure["WorkingTreeConflicts", <||>], "None", Failure["MergeNotAllowed", <||>], "local change", GitObject, Failure["MergeNotAllowed", <||>], "Merge"}
 	,
 	TestID -> "commits-merges-AllowIndexChangesFailures"
 ]
@@ -457,6 +490,37 @@ VerificationTest[
 	{True, True, True, True, True, True}
 	,
 	TestID -> "commits-merges-SignatureRoundTrip"
+]
+
+
+(* libgit2 writes the time of a signature as an unsigned 32-bit number, so other times are rejected rather than stored wrongly. *)
+VerificationTest[
+	withRepo[
+		Module[{t, signature, commitAt, sha},
+			t = tree[<|"a" -> "a0"|>];
+			signature[date_] := <|"Name" -> "A", "Email" -> "a@example.com", "TimeStamp" -> date|>;
+			commitAt[date_] := GitCommit[$Repo, "m", t, None, "AuthorSignature" -> signature[date], "CommitterSignature" -> signature[date]];
+			sha[time_Integer, zone_String] := With[{raw = StringJoin[
+					"tree ", t[[1]], "\n",
+					"author A <a@example.com> ", ToString[time], " ", zone, "\n",
+					"committer A <a@example.com> ", ToString[time], " ", zone, "\n",
+					"\n",
+					"m"]},
+				Hash[StringToByteArray["commit " <> ToString[StringLength[raw]] <> FromCharacterCode[0] <> raw], "SHA1", "HexString"]];
+			{
+				GitSHA[commitAt[DateObject[{1970, 1, 1, 0, 0, 0}, TimeZone -> 0]]] === sha[0, "+0000"],
+				GitSHA[commitAt[DateObject[{2106, 2, 7, 6, 28, 15}, TimeZone -> 0]]] === sha[2^32 - 1, "+0000"],
+				GitSHA[commitAt[DateObject[{2000, 2, 29, 13, 0, 0}, TimeZone -> 1]]] === sha[UnixTime[DateObject[{2000, 2, 29, 12, 0, 0}, TimeZone -> 0]], "+0100"],
+				commitAt[DateObject[{1970, 1, 1, 1, 59, 59}, TimeZone -> 2]],
+				commitAt[DateObject[{2106, 2, 7, 6, 28, 16}, TimeZone -> 0]]
+			}
+		], "Bare" -> True]
+	,
+	{True, True, True, $Failed, $Failed}
+	,
+	{GitCommit::badsignature, GitCommit::badsignature}
+	,
+	TestID -> "commits-merges-SignatureTimeRange"
 ]
 
 
