@@ -15,18 +15,61 @@
 
 #include <sstream>
 
+#if defined(__linux__)
+#include <cstdlib>
+#include <unistd.h>
+#endif
+
+
+/* The LibraryLink version GitLink needs. A kernel refuses to load a library that reports a newer version than its
+   own, so report the oldest one with everything GitLink uses (MathLink functions and AbortQ, available since the
+   first version), rather than WolframLibraryVersion of the headers it was built with. Version 4 is that of
+   Mathematica 11.2. */
+static const mint GitLinkLibraryVersion = WolframLibraryVersion < 4 ? WolframLibraryVersion : 4;
 
 /* Return the version of Library Link */
 EXTERN_C DLLEXPORT mint WolframLibrary_getVersion()
 {
-	return WolframLibraryVersion;
+	return GitLinkLibraryVersion;
 }
+
+#if defined(__linux__)
+/* GitLink is linked with its own OpenSSL, which looks for the trusted certificates in /etc/ssl. Distributions keep
+   them in different places, so also add the first certificate bundle found (as Go does), unless the user chose one
+   with SSL_CERT_FILE or SSL_CERT_DIR. */
+static void addSystemCertificateLocations()
+{
+	if (std::getenv("SSL_CERT_FILE") != NULL || std::getenv("SSL_CERT_DIR") != NULL)
+		return;
+
+	static const char* const bundles[] = {
+		"/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Gentoo, Arch
+		"/etc/pki/tls/certs/ca-bundle.crt",                  // Fedora, RHEL 6
+		"/etc/ssl/ca-bundle.pem",                            // openSUSE
+		"/etc/pki/tls/cacert.pem",                           // OpenELEC
+		"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", // CentOS, RHEL 7+
+		"/etc/ssl/cert.pem",                                 // Alpine
+	};
+	for (const char* bundle : bundles)
+	{
+		if (access(bundle, R_OK) == 0)
+		{
+			git_libgit2_opts(GIT_OPT_SET_SSL_CERT_LOCATIONS, bundle, NULL);
+			return;
+		}
+	}
+}
+#endif
 
 /* Initialize Library */
 EXTERN_C DLLEXPORT int WolframLibrary_initialize(WolframLibraryData libData)
 {
-	git_libgit2_init();
-	return 0;
+	if (git_libgit2_init() < 0)
+		return LIBRARY_FUNCTION_ERROR;
+#if defined(__linux__)
+	addSystemCertificateLocations();
+#endif
+	return LIBRARY_NO_ERROR;
 }
 
 /* Uninitialize Library */

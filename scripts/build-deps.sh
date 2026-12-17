@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# Builds the static libraries GitLink links against: OpenSSL, libssh2 and libgit2.
+#
+# Usage: scripts/build-deps.sh [SystemID]
+#
+# SystemID is one of MacOSX-ARM64, MacOSX-x86-64, Linux-x86-64 or Windows-x86-64, and defaults to the current system.
+# On macOS, either Mac SystemID can be built on either kind of Mac. On Windows, run this from Git Bash after setting
+# up the MSVC environment (vcvars64.bat), with Strawberry Perl installed.
+#
+# The libraries are installed to build/deps/<SystemID>. The sources are downloaded to build/downloads, and their
+# SHA-256 hashes are checked.
+
+set -euo pipefail
+
+# Dependency versions. To update one, change its version and hash.
+OPENSSL_VERSION=3.5.10 # The latest LTS release.
+OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+LIBSSH2_VERSION=1.11.1
+LIBSSH2_SHA256=d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7
+LIBGIT2_VERSION=1.9.8
+LIBGIT2_SHA256=392a850a06ae1810364c0bbdf0c7c25c969a0b9191455a44c256b8c65d4fa4ff
+
+# The oldest macOS versions the libraries support.
+MACOS_X86_64_DEPLOYMENT_TARGET=10.15
+MACOS_ARM64_DEPLOYMENT_TARGET=11.0
+
+repoRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+defaultSystemID() {
+  case "$(uname -s)" in
+  Darwin)
+    if [[ "$(uname -m)" == arm64 ]]; then echo MacOSX-ARM64; else echo MacOSX-x86-64; fi
+    ;;
+  Linux) echo Linux-x86-64 ;;
+  MINGW* | MSYS* | CYGWIN*) echo Windows-x86-64 ;;
+  *)
+    echo "Unsupported system $(uname -s)." >&2
+    exit 1
+    ;;
+  esac
+}
+
+systemID="${1:-$(defaultSystemID)}"
+jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+
+downloads="${repoRoot}/build/downloads"
+sources="${repoRoot}/build/deps-src/${systemID}"
+prefix="${repoRoot}/build/deps/${systemID}"
+
+cmakeArgs=(
+  -DCMAKE_BUILD_TYPE=Release
+  -DCMAKE_INSTALL_PREFIX="${prefix}"
+  -DCMAKE_PREFIX_PATH="${prefix}"
+  -DCMAKE_INSTALL_LIBDIR=lib
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+  -DBUILD_SHARED_LIBS=OFF
+)
+
+case "${systemID}" in
+MacOSX-ARM64)
+  opensslTarget=darwin64-arm64-cc
+  export MACOSX_DEPLOYMENT_TARGET="${MACOS_ARM64_DEPLOYMENT_TARGET}"
+  archFlags=(-mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET}") # The OpenSSL target sets the architecture.
+  cmakeArgs+=(-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}")
+  libgit2HTTPS=SecureTransport
+  ;;
+MacOSX-x86-64)
+  opensslTarget=darwin64-x86_64-cc
+  export MACOSX_DEPLOYMENT_TARGET="${MACOS_X86_64_DEPLOYMENT_TARGET}"
+  archFlags=(-mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET}")
+  cmakeArgs+=(-DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}")
+  libgit2HTTPS=SecureTransport
+  ;;
+Linux-x86-64)
+  opensslTarget=linux-x86_64
+  archFlags=(-fPIC)
+  libgit2HTTPS=OpenSSL
+  ;;
+Windows-x86-64)
+  opensslTarget=VC-WIN64A
+  archFlags=()
+  # Link the static C runtime (/MT), as the GitLink library does.
+  cmakeArgs+=(-G "NMake Makefiles" -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded)
+  libgit2HTTPS=WinHTTP
+  ;;
+*)
+  echo "Unsupported SystemID ${systemID}." >&2
+  exit 1
+  ;;
+esac
+
+sha256() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d ' ' -f 1; else shasum -a 256 "$1" | cut -d ' ' -f 1; fi
+}
+
+# fetch <url> <file name> <sha256>: downloads a source archive if needed, and checks its hash.
+fetch() {
+  local url="$1" file="${downloads}/$2" expected="$3"
+  mkdir -p "${downloads}"
+  if [[ ! -f "${file}" ]] || [[ "$(sha256 "${file}")" != "${expected}" ]]; then
+    echo "Downloading ${url}..."
+    curl -fsSL --retry 5 --retry-all-errors -o "${file}.part" "${url}"
+    mv "${file}.part" "${file}"
+  fi
+  local actual
+  actual="$(sha256 "${file}")"
+  if [[ "${actual}" != "${expected}" ]]; then
+    echo "SHA-256 of ${file} is ${actual}, expected ${expected}." >&2
+    exit 1
+  fi
+}
+
+# unpack <file name> <directory>: unpacks a source archive into a fresh directory.
+unpack() {
+  rm -rf "${sources:?}/$2"
+  mkdir -p "${sources}/$2"
+  tar -xzf "${downloads}/$1" -C "${sources}/$2" --strip-components 1
+}
+
+rm -rf "${prefix:?}"
+mkdir -p "${prefix}" "${sources}"
+
+echo "=== OpenSSL ${OPENSSL_VERSION} for ${systemID}"
+fetch "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" \
+  "openssl-${OPENSSL_VERSION}.tar.gz" "${OPENSSL_SHA256}"
+unpack "openssl-${OPENSSL_VERSION}.tar.gz" openssl
+(
+  cd "${sources}/openssl"
+  opensslOptions=(no-shared no-module no-engine no-dso no-legacy no-tests no-docs no-ui-console --libdir=lib)
+  if [[ "${systemID}" == Windows-x86-64 ]]; then
+    # OpenSSL needs a native Windows Perl (not the MSYS one from Git Bash), and no-asm avoids needing NASM.
+    perl="${STRAWBERRY_PERL:-/c/Strawberry/perl/bin/perl.exe}"
+    "${perl}" Configure "${opensslTarget}" "${opensslOptions[@]}" no-asm \
+      --prefix="$(cygpath -w "${prefix}")" --openssldir="$(cygpath -w "${prefix}/ssl")"
+    nmake build_libs
+    nmake install_dev
+  else
+    # On Linux, look for the system certificates where most distributions keep them.
+    # GitLink also looks in other places at run time (see src/interface/gitLink.cpp).
+    if [[ "${systemID}" == Linux-x86-64 ]]; then openssldir=/etc/ssl; else openssldir="${prefix}/ssl"; fi
+    ./Configure "${opensslTarget}" "${opensslOptions[@]}" "${archFlags[@]}" \
+      --prefix="${prefix}" --openssldir="${openssldir}"
+    make -j"${jobs}" build_libs
+    make install_dev
+  fi
+)
+
+echo "=== libssh2 ${LIBSSH2_VERSION} for ${systemID}"
+fetch "https://github.com/libssh2/libssh2/releases/download/libssh2-${LIBSSH2_VERSION}/libssh2-${LIBSSH2_VERSION}.tar.gz" \
+  "libssh2-${LIBSSH2_VERSION}.tar.gz" "${LIBSSH2_SHA256}"
+unpack "libssh2-${LIBSSH2_VERSION}.tar.gz" libssh2
+cmake -S "${sources}/libssh2" -B "${sources}/libssh2/build" "${cmakeArgs[@]}" \
+  -DBUILD_STATIC_LIBS=ON \
+  -DCRYPTO_BACKEND=OpenSSL \
+  -DOPENSSL_ROOT_DIR="${prefix}" \
+  -DOPENSSL_USE_STATIC_LIBS=TRUE \
+  -DOPENSSL_MSVC_STATIC_RT=TRUE \
+  -DENABLE_ZLIB_COMPRESSION=OFF \
+  -DBUILD_EXAMPLES=OFF \
+  -DBUILD_TESTING=OFF \
+cmake --build "${sources}/libssh2/build" --parallel "${jobs}"
+cmake --install "${sources}/libssh2/build"
+
+echo "=== libgit2 ${LIBGIT2_VERSION} for ${systemID}"
+fetch "https://github.com/libgit2/libgit2/archive/refs/tags/v${LIBGIT2_VERSION}.tar.gz" \
+  "libgit2-${LIBGIT2_VERSION}.tar.gz" "${LIBGIT2_SHA256}"
+unpack "libgit2-${LIBGIT2_VERSION}.tar.gz" libgit2
+libgit2Args=(
+  -DBUILD_TESTS=OFF
+  -DBUILD_CLI=OFF
+  -DBUILD_EXAMPLES=OFF
+  -DBUILD_FUZZERS=OFF
+  -DUSE_SSH=libssh2
+  -DUSE_HTTPS="${libgit2HTTPS}"
+  -DUSE_SHA1=CollisionDetection
+  -DUSE_SHA256=Builtin
+  -DUSE_BUNDLED_ZLIB=ON
+  -DREGEX_BACKEND=builtin
+  -DUSE_HTTP_PARSER=builtin
+  -DUSE_GSSAPI=OFF
+  -DOPENSSL_ROOT_DIR="${prefix}"
+  -DOPENSSL_USE_STATIC_LIBS=TRUE
+)
+if [[ "${systemID}" == Windows-x86-64 ]]; then
+  libgit2Args+=(-DSTATIC_CRT=ON)
+else
+  libgit2Args+=(-DUSE_NTLMCLIENT=OFF)
+fi
+PKG_CONFIG_PATH="${prefix}/lib/pkgconfig" cmake -S "${sources}/libgit2" -B "${sources}/libgit2/build" \
+  "${cmakeArgs[@]}" "${libgit2Args[@]}"
+cmake --build "${sources}/libgit2/build" --parallel "${jobs}"
+cmake --install "${sources}/libgit2/build"
+
+cat >"${prefix}/versions.txt" <<EOF
+OpenSSL ${OPENSSL_VERSION}
+libssh2 ${LIBSSH2_VERSION}
+libgit2 ${LIBGIT2_VERSION} (HTTPS: ${libgit2HTTPS})
+EOF
+echo "=== Installed to ${prefix}:"
+cat "${prefix}/versions.txt"

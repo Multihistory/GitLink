@@ -4,7 +4,7 @@ BeginTestSection["Tag"]
 
 
 Needs["GitLink`"];
-$TestRepos = FileNameJoin[{NotebookDirectory[], "repos"}];
+$TestRepos = FileNameJoin[{If[StringQ[$GitLinkTestDirectory], $GitLinkTestDirectory, NotebookDirectory[]], "repos"}];
 $RepoDirectory = FileNameJoin[{$TemporaryDirectory, "TagTestRepo"}];
 Quiet[DeleteDirectory[$RepoDirectory, DeleteContents->True]];
 $Repo = GitClone[FileNameJoin[{$TestRepos, "testrepo", ".gitted"}], $RepoDirectory];

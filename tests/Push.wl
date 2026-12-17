@@ -4,7 +4,7 @@ BeginTestSection["Push"]
 
 
 Needs["GitLink`"];
-$TestRepos = FileNameJoin[{NotebookDirectory[], "repos"}];
+$TestRepos = FileNameJoin[{If[StringQ[$GitLinkTestDirectory], $GitLinkTestDirectory, NotebookDirectory[]], "repos"}];
 $RepoDirectory = FileNameJoin[{$TemporaryDirectory, "PushTestRepo"}];
 $LocalDestRepoDir = FileNameJoin[{$TemporaryDirectory, "DestRepo"}];
 $RemoteDestRepoURI = "ssh://git@stash.wolfram.com:7999/~jfultz/pushunittest.git";

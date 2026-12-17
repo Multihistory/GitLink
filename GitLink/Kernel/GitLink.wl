@@ -101,7 +101,7 @@ glFunctionLoad[False, name_String, argTypes_, resultType_] :=
 
 InitializeGitLibrary[] := 
 Block[{path, $LibraryPath = Join[$GitLibraryPath, $LibraryPath], libname},
-	libname = If[$VersionNumber > 12., "gitLink","gitLink_ssl100"];
+	libname = "gitLink";
 	path = FindLibrary[libname];
 	If[!StringQ[path],
 		$GitLibrary=.;
