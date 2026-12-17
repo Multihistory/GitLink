@@ -6,6 +6,7 @@ This file lists the changes in each release of this fork of GitLink, newest firs
 
 - **Licenses in the paclet.** The paclet now includes GitLink's license (`COPYING.md`) and, in `ThirdPartyLicenses`, the licenses and notices of libgit2, libssh2 and OpenSSL, which are built into the GitLink library, with a README.md that says where their sources are and how GitLink's build changes libgit2. GitLink-2026.12.17 didn't include them.
 - **This fork isn't Wolfram's.** `COPYING.md`, `CONTRIBUTING.md` and the Readme now say that this fork is maintained by Multihistory, which isn't affiliated with Wolfram Research, and that issues, pull requests and security reports about it go to this repository (see the new `SECURITY.md`), not to Wolfram Research. `COPYING.md` and `CONTRIBUTING.md` also say that the fork's changes, and contributions to it, are under the same Creative Commons Attribution-NonCommercial 4.0 license as the rest of GitLink.
+- **Tested on Wolfram 12.1.** CI now runs the test suite in Wolfram Engine 12.1.1, the oldest version GitLink supports, as well as in 15.0 and 12.3.0 (all on Linux), and all the tests pass in 12.1.1. GitLink-2026.12.17 already required 12.1, but its release testing used only 15.0 and 12.3.0, so 12.1 was untested. GitLink itself is unchanged.
 
 ## 2026.12.17
 
