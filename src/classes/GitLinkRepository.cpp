@@ -30,10 +30,12 @@
 #if WIN
 #include <shlwapi.h>
 #include <codecvt>
+#include <direct.h>
 #include <filesystem>
 #else
 #include <ftw.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 // The name of the message General::notowner
@@ -375,6 +377,16 @@ bool GitLinkRepository::pathExists(const std::string& path, bool directory)
 #else
 	struct stat info;
 	return stat(path.c_str(), &info) == 0 && (!directory || S_ISDIR(info.st_mode));
+#endif
+}
+
+bool GitLinkRepository::removeEmptyDirectory(const std::string& path)
+{
+#if WIN
+	// the C library doesn't take UTF-8 paths on Windows
+	return _wrmdir(std::filesystem::u8path(path).c_str()) == 0;
+#else
+	return rmdir(path.c_str()) == 0;
 #endif
 }
 

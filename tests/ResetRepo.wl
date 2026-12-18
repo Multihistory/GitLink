@@ -586,6 +586,58 @@ VerificationTest[
 ]
 
 
+(* A directory of tracked files which the commit has as a submodule: as git reset --hard does, the files are removed, and
+   the submodule's directory is left, empty, so that the submodule isn't missing. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c0, c1, c2},
+			rrWriteFile["a.txt", "a1"]; c0 = GitCommit[$Repo, "c0"];
+			c1 = GitCommit[$Repo, "c1", GitWriteTree[{
+					<|"Object" -> GitWriteBlob[$Repo, "a1"], "Name" -> "a.txt", "FileMode" -> "Blob"|>,
+					<|"Object" -> c0, "Name" -> "sub", "FileMode" -> "Commit"|>}], {GitSHA[c0]}];
+			CreateDirectory[rrFile["sub"]];
+			rrWriteFile["sub", "f.txt", "a file"];
+			c2 = GitCommit[$Repo, "c2"];
+			rrPutFile["sub", "f.txt", "a change"];
+			{
+				GitResetRepo[$Repo, c1, "Hard"] === c1,
+				DirectoryQ[rrFile["sub"]],
+				FileNames[All, rrFile["sub"]],
+				rrStatus[]
+			}
+		]]
+	,
+	{True, True, {}, <||>}
+	,
+	TestID -> "reset-repo-DirectoryToSubmodule"
+]
+
+
+(* The directory of a submodule which the commit doesn't have is removed if it is empty (as it is if the submodule wasn't
+   initialized), and so are its parents that are then empty, as git reset --hard does. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2},
+			rrWriteFile["a.txt", "a1"]; c1 = GitCommit[$Repo, "c1"];
+			c2 = GitCommit[$Repo, "c2", GitWriteTree[{
+					<|"Object" -> GitWriteBlob[$Repo, "a1"], "Name" -> "a.txt", "FileMode" -> "Blob"|>,
+					<|"Object" -> GitWriteTree[{<|"Object" -> c1, "Name" -> "sub", "FileMode" -> "Commit"|>}], "Name" -> "libs",
+						"FileMode" -> "Tree"|>}], {GitSHA[c1]}];
+			GitResetRepo[$Repo, c2];
+			CreateDirectory[rrFile["libs", "sub"], CreateIntermediateDirectories -> True];
+			{
+				GitResetRepo[$Repo, c1, "Hard"] === c1,
+				DirectoryQ[rrFile["libs"]],
+				rrStatus[]
+			}
+		]]
+	,
+	{True, False, <||>}
+	,
+	TestID -> "reset-repo-EmptySubmoduleRemoved"
+]
+
+
 (* ::Subsection:: *)
 (*Refusals and bad arguments*)
 

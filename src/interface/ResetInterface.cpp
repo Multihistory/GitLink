@@ -94,8 +94,10 @@ namespace
 	/// checkout deletes the directory of a submodule which the target doesn't have, and of an untracked one which
 	/// the target has, with any changes in them. So, in the index (in memory) which is the checkout's baseline, this
 	/// removes the submodules which the target doesn't have, whose directories then are untracked, which the checkout
-	/// leaves alone, and adds those of the target whose directories exist, which the checkout then expects.
-	void keepSubmoduleWorkingTrees(git_repository* repo, git_index* index, git_tree* tree)
+	/// leaves alone, and adds those of the target whose directories exist and are untracked, which the checkout then
+	/// expects. (A directory that has files in the index is not a submodule's working tree: the checkout removes those
+	/// files, and then makes the submodule's empty directory, as git does.) Returns the paths of the submodules removed.
+	std::vector<std::string> keepSubmoduleWorkingTrees(git_repository* repo, git_index* index, git_tree* tree)
 	{
 		std::vector<std::string> removed;
 		for (size_t i = 0; i < git_index_entrycount(index); i++)
@@ -120,8 +122,34 @@ namespace
 			size_t position;
 			submodule.second.path = submodule.first.c_str();
 			if (git_index_find(&position, index, submodule.second.path) != 0 &&
+				git_index_find_prefix(&position, index, (submodule.first + "/").c_str()) != 0 &&
 				GitLinkRepository::pathExists(git_repository_workdir(repo) + submodule.first, true))
 				git_index_add(index, &submodule.second);
+		}
+		git_error_clear();
+		return removed;
+	}
+
+	/// As git reset --hard does for a submodule which the target doesn't have, once the checkout is done: removes its
+	/// directory if it is empty (as it is if the submodule wasn't initialized), and then its parents while they are
+	/// empty, unless the target has them (as an empty submodule). A directory with files in it stays.
+	void removeEmptySubmoduleDirectories(git_repository* repo, git_tree* tree, const std::vector<std::string>& paths)
+	{
+		if (git_repository_workdir(repo) == NULL)
+			return;
+		const std::string workdir = git_repository_workdir(repo);
+		for (std::string path : paths)
+		{
+			while (!path.empty())
+			{
+				git_tree_entry* treeEntry = NULL;
+				bool inTarget = (git_tree_entry_bypath(&treeEntry, tree, path.c_str()) == 0);
+				git_tree_entry_free(treeEntry);
+				if (inTarget || !GitLinkRepository::removeEmptyDirectory(workdir + path))
+					break;
+				size_t slash = path.rfind('/');
+				path = (slash == std::string::npos) ? std::string() : path.substr(0, slash);
+			}
 		}
 		git_error_clear();
 	}
@@ -229,7 +257,7 @@ EXTERN_C DLLEXPORT int GitResetRepo(WolframLibraryData libData, MLINK lnk)
 		git_checkout_options_init(&opts, GIT_CHECKOUT_OPTIONS_VERSION);
 		opts.checkout_strategy = GIT_CHECKOUT_FORCE | GIT_CHECKOUT_DONT_WRITE_INDEX;
 		opts.baseline_index = index;
-		keepSubmoduleWorkingTrees(lgRepo, index, tree);
+		const std::vector<std::string> removedSubmodules = keepSubmoduleWorkingTrees(lgRepo, index, tree);
 		git_error_clear();
 		if (git_checkout_tree(lgRepo, (git_object*) tree, &opts) != 0)
 		{
@@ -238,6 +266,8 @@ EXTERN_C DLLEXPORT int GitResetRepo(WolframLibraryData libData, MLINK lnk)
 			// don't leave changes in the repo's index which weren't written
 			git_index_read(index, true);
 		}
+		else
+			removeEmptySubmoduleDirectories(lgRepo, tree, removedSubmodules);
 	}
 
 	if (err == NULL && mode != ResetSoft)

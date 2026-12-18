@@ -74,6 +74,9 @@ public:
 	/// gives paths)
 	static bool pathExists(const std::string& path, bool directory = false);
 
+	/// Removes the directory at the path, which is in UTF-8, if it is empty (as rmdir does). Whether it did.
+	static bool removeEmptyDirectory(const std::string& path);
+
 	bool checkoutHead(WolframLibraryData libData, const MLExpr& strategy, const MLExpr& notifyFlags);
 
 	void writeProperties(MLINK lnk, bool shortForm) const;
