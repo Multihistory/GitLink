@@ -24,10 +24,16 @@
 #include "RemoteConnector.h"
 #include "Signature.h"
 
+#include <fstream>
+#include <iterator>
+
 #if WIN
 #include <shlwapi.h>
 #include <codecvt>
 #include <filesystem>
+#else
+#include <ftw.h>
+#include <sys/stat.h>
 #endif
 
 // The name of the message General::notowner
@@ -357,6 +363,102 @@ void GitLinkRepository::cleanupOperationState() const
 		remove(path.c_str());
 #endif
 	}
+}
+
+bool GitLinkRepository::pathExists(const std::string& path, bool directory)
+{
+#if WIN
+	// the C library doesn't take UTF-8 paths on Windows
+	std::error_code err;
+	return directory ? std::filesystem::is_directory(std::filesystem::u8path(path), err) :
+		std::filesystem::exists(std::filesystem::u8path(path), err);
+#else
+	struct stat info;
+	return stat(path.c_str(), &info) == 0 && (!directory || S_ISDIR(info.st_mode));
+#endif
+}
+
+namespace
+{
+	// Files and directories in the git directory, whose paths are UTF-8, which the C library doesn't take on Windows.
+
+	/// Whether the file can be read, and if so, its contents in contents
+	bool readFile(const std::string& path, std::string& contents)
+	{
+#if WIN
+		std::ifstream stream(std::filesystem::u8path(path), std::ios::binary);
+#else
+		std::ifstream stream(path, std::ios::binary);
+#endif
+		if (!stream)
+			return false;
+		contents.assign(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+		return true;
+	}
+
+#if !WIN
+	int removeTreeEntry(const char* path, const struct stat* info, int type, struct FTW* ftw)
+	{
+		return remove(path);
+	}
+#endif
+
+	void removeDirectory(const std::string& path)
+	{
+#if WIN
+		std::error_code err;
+		std::filesystem::remove_all(std::filesystem::u8path(path), err);
+#else
+		// the directory's contents first, and symbolic links themselves
+		nftw(path.c_str(), removeTreeEntry, 16, FTW_DEPTH | FTW_PHYS);
+#endif
+	}
+}
+
+void GitLinkRepository::removeBranchState() const
+{
+	if (!isValid())
+		return;
+	const std::string gitDirectory = git_repository_path(repo_);
+
+	// As git's sequencer_post_commit_cleanup: a cherry-pick or revert run by git cherry-pick or git revert with several
+	// commits keeps its list of commits to do in sequencer/todo, whose first line is the commit in progress. Once that
+	// is the last one, the sequence is over. (A rebase keeps its list elsewhere, and is left alone.)
+	bool endsSequence = false;
+	std::string todo;
+	if ((pathExists(gitDirectory + "CHERRY_PICK_HEAD") || pathExists(gitDirectory + "REVERT_HEAD")) &&
+		readFile(gitDirectory + "sequencer/todo", todo))
+	{
+		size_t endOfLine = todo.find('\n');
+		endsSequence = (endOfLine == std::string::npos || endOfLine + 1 == todo.size());
+	}
+
+	// As git's save_autostash_ref: the changes that git merge --autostash put aside are kept in the stash list
+	// (as git stash store does), rather than lost.
+	git_reference* autostash = NULL;
+	if (git_reference_lookup(&autostash, repo_, "MERGE_AUTOSTASH") == 0 &&
+		git_reference_type(autostash) == GIT_REFERENCE_DIRECT)
+	{
+		git_reference* stash = NULL;
+		if (git_reference_ensure_log(repo_, "refs/stash") == 0 &&
+			git_reference_create(&stash, repo_, "refs/stash", git_reference_target(autostash), true, "autostash") == 0)
+		{
+			git_reference_delete(autostash);
+		}
+		git_reference_free(stash);
+	}
+	git_reference_free(autostash);
+	git_error_clear();
+
+	cleanupOperationState();
+	const std::string labels = gitDirectory + "MERGE_LABELS";
+#if WIN
+	_wremove(std::filesystem::u8path(labels).c_str());
+#else
+	remove(labels.c_str());
+#endif
+	if (endsSequence)
+		removeDirectory(gitDirectory + "sequencer");
 }
 
 bool GitLinkRepository::setHead(const char* refName, bool checkout)

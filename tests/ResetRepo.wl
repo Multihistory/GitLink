@@ -1,0 +1,852 @@
+(* ::Package:: *)
+
+BeginTestSection["ResetRepo"]
+
+
+(* ::Text:: *)
+(*GitResetRepo, which does what git reset --soft, --mixed or --hard does with a commit (and no paths).*)
+(*Each test makes its own repo under $rrTestRoot. The tests at the end compare GitResetRepo with git reset, where git is installed.*)
+(*The test files share the Global` context, so the names of the helpers here start with rr.*)
+
+
+Needs["GitLink`"];
+$rrTestRoot = FileNameJoin[{$TemporaryDirectory, "reset-repo-tests"}];
+Quiet[DeleteDirectory[$rrTestRoot, DeleteContents->True]];
+Quiet[CreateDirectory[$rrTestRoot]];
+$rrCount = 0;
+
+(* Evaluates code with $Repo set to a new repo in $RepoDirectory, and deletes the repo afterwards. *)
+SetAttributes[rrWithRepo, HoldFirst];
+rrWithRepo[code_, opts___] :=
+	Block[{$RepoDirectory, $Repo, result},
+		$RepoDirectory = FileNameJoin[{$rrTestRoot, "repo-" <> ToString[++$rrCount]}];
+		$Repo = GitInit[$RepoDirectory, opts];
+		result = CheckAbort[code, $Aborted];
+		GitClose[$Repo];
+		Quiet[DeleteDirectory[$RepoDirectory, DeleteContents->True]];
+		result
+	];
+
+rrFile[path__String] := FileNameJoin[{$RepoDirectory, path}];
+rrGitFile[path__String] := FileNameJoin[{$Repo["GitDirectory"], path}];
+(* Changes a file of the working tree, and with rrWriteFile, adds it to the index *)
+rrPutFile[path__String, content_String] := Export[rrFile[path], content, "Text"];
+rrWriteFile[path__String, content_String] := (rrPutFile[path, content]; GitAdd[$Repo, rrFile[path]]);
+rrReadFile[path__String] := If[FileExistsQ[rrFile[path]], ReadString[rrFile[path]], None];
+(* Writes a file in the git directory, as a git command would, and forgets the repo properties that GitLink keeps for a
+   second *)
+rrPutGitFile[path__String, content_String] := (Export[rrGitFile[path], content, "Text"]; GitLink`Private`FlushRepoPropertiesCache[]);
+
+(* Commits that don't touch HEAD, the index or the working tree *)
+rrTree[files_Association] :=
+	GitWriteTree[KeyValueMap[<|"Object" -> GitWriteBlob[$Repo, #2], "Name" -> #1, "FileMode" -> "Blob"|>&, files]];
+rrCommit[files_Association, parents_List] := GitCommit[$Repo, "commit", rrTree[files], GitSHA /@ parents];
+
+rrStatus[] := DeleteCases[GitStatus[$Repo], {}];
+rrState[] := GitProperties[$Repo, "State"];
+rrGitFilesExist[names_List] := FileExistsQ[rrGitFile[#]]& /@ names;
+
+(* The entries of the reflog of a ref in a git directory, as {old SHA, new SHA, message} *)
+rrReflogOf[gitDirectory_String, ref_String] :=
+	With[{file = FileNameJoin[Join[{gitDirectory, "logs"}, StringSplit[ref, "/"]]]},
+		If[FileExistsQ[file],
+			{StringTake[#, 40], StringTake[#, {42, 81}], StringDrop[#, StringPosition[#, "\t", 1][[1, 1]]]}& /@
+				ReadList[file, String],
+			{}]];
+rrReflog[ref_String] := rrReflogOf[$Repo["GitDirectory"], ref];
+
+(* c1, and c2 after it on master, with a staged change to a.txt and an unstaged one to b.txt *)
+rrTwoCommits[] :=
+	Module[{c1, c2},
+		rrWriteFile["a.txt", "a1"]; rrWriteFile["b.txt", "b1"];
+		c1 = GitCommit[$Repo, "c1"];
+		rrWriteFile["a.txt", "a2"]; rrWriteFile["b.txt", "b2"]; rrWriteFile["c.txt", "c2"];
+		c2 = GitCommit[$Repo, "c2"];
+		rrWriteFile["a.txt", "a-staged"];
+		rrPutFile["b.txt", "b-unstaged"];
+		{c1, c2}
+	];
+
+(* A cherry-pick that stopped on a conflict in c.txt, with d.txt picked: GitCherryPick[repo, commit, branch] leaves it in
+   the index and the working tree, with CHERRY_PICK_HEAD and MERGE_MSG, as git cherry-pick does. Returns the HEAD commit. *)
+rrConflictedCherryPick[] :=
+	Module[{base, ours, theirs},
+		rrWriteFile["c.txt", "base"]; rrWriteFile["d.txt", "d0"];
+		base = GitCommit[$Repo, "base"];
+		rrWriteFile["c.txt", "ours"];
+		ours = GitCommit[$Repo, "ours"];
+		theirs = rrCommit[<|"c.txt" -> "theirs", "d.txt" -> "d1"|>, {base}];
+		GitCherryPick[$Repo, theirs, "master"];
+		GitLink`Private`FlushRepoPropertiesCache[];
+		ours
+	];
+
+
+(* ::Subsection:: *)
+(*Modes*)
+
+
+(* "Soft" moves the branch, "Mixed" also resets the index, and "Hard" also the working tree. Each returns the commit. *)
+VerificationTest[
+	Table[
+		rrWithRepo[
+			Module[{c1, c2, result},
+				{c1, c2} = rrTwoCommits[];
+				result = GitResetRepo[$Repo, c1, mode];
+				{result === c1, ToGitObject[$Repo, "master"] === c1, GitProperties[$Repo, "HeadBranch"],
+					rrReadFile /@ {"a.txt", "b.txt", "c.txt"}, rrStatus[]}
+			]],
+		{mode, {"Soft", "Mixed", "Hard"}}]
+	,
+	{
+		{True, True, "master", {"a-staged", "b-unstaged", "c2"},
+			<|"Modified" -> {"b.txt"}, "IndexNew" -> {"c.txt"}, "IndexModified" -> {"a.txt", "b.txt"}|>},
+		{True, True, "master", {"a-staged", "b-unstaged", "c2"}, <|"New" -> {"c.txt"}, "Modified" -> {"a.txt", "b.txt"}|>},
+		{True, True, "master", {"a1", "b1", None}, <||>}
+	}
+	,
+	TestID -> "reset-repo-Modes"
+]
+
+
+(* The mode is "Mixed" by default, and its name is in any case. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2},
+			{c1, c2} = rrTwoCommits[];
+			{
+				GitResetRepo[$Repo, c1] === c1,
+				rrReadFile["a.txt"],
+				rrStatus[],
+				GitResetRepo[$Repo, c2, "SOFT"] === c2,
+				rrStatus[],
+				GitResetRepo[$Repo, c2, "mixed"] === c2,
+				rrStatus[],
+				GitResetRepo[$Repo, c1, "hArD"] === c1,
+				rrReadFile /@ {"a.txt", "b.txt", "c.txt"},
+				rrStatus[]
+			}
+		]]
+	,
+	{
+		True, "a-staged", <|"New" -> {"c.txt"}, "Modified" -> {"a.txt", "b.txt"}|>,
+		True, <|"New" -> {"c.txt"}, "Modified" -> {"a.txt", "b.txt"}, "IndexModified" -> {"a.txt", "b.txt"}, "IndexDeleted" -> {"c.txt"}|>,
+		True, <|"Modified" -> {"a.txt", "b.txt"}|>,
+		True, {"a1", "b1", None}, <||>
+	}
+	,
+	TestID -> "reset-repo-ModeNames"
+]
+
+
+(* The commit is a GitObject, or anything git takes for a commit: a branch, a tag (whose commit is returned), a SHA, or an
+   expression like HEAD~1. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2, c3, results},
+			rrWriteFile["a.txt", "a1"]; c1 = GitCommit[$Repo, "c1"];
+			rrWriteFile["a.txt", "a2"]; c2 = GitCommit[$Repo, "c2"];
+			rrWriteFile["a.txt", "a3"]; c3 = GitCommit[$Repo, "c3"];
+			GitCreateBranch[$Repo, "other", c1];
+			GitCreateTag[$Repo, "light", c2];
+			GitCreateTag[$Repo, "annotated", c1, "An annotated tag"];
+			results = {
+				GitResetRepo[$Repo, "HEAD~1", "Hard"] === c2,
+				GitResetRepo[$Repo, "other", "Hard"] === c1,
+				GitResetRepo[$Repo, GitSHA[c3], "Hard"] === c3,
+				GitResetRepo[$Repo, "light", "Hard"] === c2,
+				GitResetRepo[$Repo, "annotated", "Hard"] === c1,
+				GitResetRepo[$Repo, StringTake[GitSHA[c3], 7], "Hard"] === c3,
+				GitResetRepo[$Repo, ToGitObject[$Repo, "annotated"], "Hard"] === c1,
+				GitResetRepo[$Repo, "@", "Hard"] === c1
+			};
+			{results, ToGitObject[$Repo, "master"] === c1, GitProperties[$Repo, "HeadBranch"], rrReadFile["a.txt"],
+				Last[rrReflog["HEAD"]][[3]]}
+		]]
+	,
+	{ConstantArray[True, 8], True, "master", "a1", "reset: moving to HEAD"}
+	,
+	TestID -> "reset-repo-Commits"
+]
+
+
+(* ::Subsection:: *)
+(*ORIG_HEAD and the reflogs*)
+
+
+(* As git reset does, GitResetRepo sets ORIG_HEAD to the commit HEAD was on, and logs the move in the reflogs of HEAD and
+   its branch. A reset to the commit HEAD is on is logged in HEAD's reflog only. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2, masterLog},
+			{c1, c2} = rrTwoCommits[];
+			{
+				GitResetRepo[$Repo, "HEAD~1"] === c1,
+				ToGitObject[$Repo, "ORIG_HEAD"] === c2,
+				Last[rrReflog["HEAD"]] === Last[rrReflog["refs/heads/master"]] === {GitSHA[c2], GitSHA[c1], "reset: moving to HEAD~1"},
+				GitResetRepo[$Repo, "ORIG_HEAD", "Soft"] === c2,
+				ToGitObject[$Repo, "ORIG_HEAD"] === c1,
+				Last[rrReflog["HEAD"]] === Last[rrReflog["refs/heads/master"]] === {GitSHA[c1], GitSHA[c2], "reset: moving to ORIG_HEAD"},
+				masterLog = rrReflog["refs/heads/master"];
+				GitResetRepo[$Repo, c2, "Hard"] === c2,
+				ToGitObject[$Repo, "ORIG_HEAD"] === c2,
+				Last[rrReflog["HEAD"]] === {GitSHA[c2], GitSHA[c2], "reset: moving to " <> GitSHA[c2]},
+				rrReflog["refs/heads/master"] === masterLog
+			}
+		]]
+	,
+	ConstantArray[True, 10]
+	,
+	TestID -> "reset-repo-OrigHeadAndReflog"
+]
+
+
+(* ::Subsection:: *)
+(*Operations in progress*)
+
+
+(* A reset ends a cherry-pick in progress, as git reset does, so that a "Hard" reset to HEAD aborts one which stopped on
+   conflicts (git cherry-pick --abort). A "Soft" reset is refused while the index has conflicts. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{ours},
+			ours = rrConflictedCherryPick[];
+			{
+				rrState[],
+				Length[GitProperties[$Repo, "Conflicts"]],
+				GitResetRepo[$Repo, "HEAD", "Soft"],
+				rrState[],
+				GitResetRepo[$Repo, "HEAD", "Hard"] === ours,
+				rrState[],
+				GitProperties[$Repo, "Conflicts"],
+				rrGitFilesExist[{"CHERRY_PICK_HEAD", "MERGE_MSG"}],
+				rrReadFile /@ {"c.txt", "d.txt"},
+				rrStatus[],
+				ToGitObject[$Repo, "master"] === ours
+			}
+		]]
+	,
+	{"CherryPick", 1, $Failed, "CherryPick", True, "None", {}, {False, False}, {"ours", "d0"}, <||>, True}
+	,
+	{GitResetRepo::unmerged}
+	,
+	TestID -> "reset-repo-AbortConflictedCherryPick"
+]
+
+
+(* A "Mixed" reset ends it too, and leaves the files of the working tree, with the conflict markers, as they are. So does
+   one of a revert. *)
+VerificationTest[
+	Table[
+		rrWithRepo[
+			Module[{ours, conflicted},
+				ours = rrConflictedCherryPick[];
+				If[operation === "Revert",
+					RenameFile[rrGitFile["CHERRY_PICK_HEAD"], rrGitFile["REVERT_HEAD"]];
+					GitLink`Private`FlushRepoPropertiesCache[]];
+				conflicted = rrReadFile["c.txt"];
+				{
+					rrState[],
+					GitResetRepo[$Repo, "HEAD"] === ours,
+					rrState[],
+					rrGitFilesExist[{"CHERRY_PICK_HEAD", "REVERT_HEAD", "MERGE_MSG"}],
+					rrReadFile["c.txt"] === conflicted,
+					StringContainsQ[conflicted, "<<<<<<<"],
+					rrReadFile["d.txt"],
+					rrStatus[]
+				}
+			]],
+		{operation, {"CherryPick", "Revert"}}]
+	,
+	{
+		{"CherryPick", True, "None", {False, False, False}, True, True, "d1", <|"Modified" -> {"c.txt", "d.txt"}|>},
+		{"Revert", True, "None", {False, False, False}, True, True, "d1", <|"Modified" -> {"c.txt", "d.txt"}|>}
+	}
+	,
+	TestID -> "reset-repo-EndConflictedCherryPickAndRevert"
+]
+
+
+(* A merge which GitMerge left in progress ("AllowCommit" -> False), without conflicts. As git does, a "Soft" reset is
+   refused in the middle of a merge, whose commit would then conclude it on another commit. A "Mixed" reset ends it, and
+   leaves the merged files in the working tree. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c0, feature, c1},
+			rrWriteFile["f.txt", "f0"]; rrWriteFile["g.txt", "g0"];
+			c0 = GitCommit[$Repo, "c0"];
+			feature = GitCommit[$Repo, "feature", rrTree[<|"f.txt" -> "f1", "g.txt" -> "g0"|>], {GitSHA[c0]}];
+			rrWriteFile["g.txt", "g1"];
+			c1 = GitCommit[$Repo, "c1"];
+			GitMerge[$Repo, feature, "AllowCommit" -> False, "AllowFastForward" -> False];
+			{
+				rrState[],
+				rrStatus[],
+				GitResetRepo[$Repo, "HEAD", "Soft"],
+				rrState[],
+				GitResetRepo[$Repo, "HEAD"] === c1,
+				rrState[],
+				rrGitFilesExist[{"MERGE_HEAD", "MERGE_MODE", "MERGE_MSG"}],
+				rrReadFile /@ {"f.txt", "g.txt"},
+				rrStatus[],
+				ToGitObject[$Repo, "master"] === c1
+			}
+		]]
+	,
+	{"Merge", <|"IndexModified" -> {"f.txt"}|>, $Failed, "Merge", True, "None", {False, False, False}, {"f1", "g1"},
+		<|"Modified" -> {"f.txt"}|>, True}
+	,
+	{GitResetRepo::unmerged}
+	,
+	TestID -> "reset-repo-EndMerge"
+]
+
+
+(* A merge which stopped on conflicts, as git merge leaves one (GitMerge doesn't): the conflicts of a cherry-pick, with
+   MERGE_HEAD rather than CHERRY_PICK_HEAD, and the other files git merge writes. A "Hard" reset to HEAD aborts it, as git
+   merge --abort does. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{ours},
+			ours = rrConflictedCherryPick[];
+			RenameFile[rrGitFile["CHERRY_PICK_HEAD"], rrGitFile["MERGE_HEAD"]];
+			rrPutGitFile["MERGE_MODE", ""];
+			rrPutGitFile["MERGE_RR", ""];
+			rrPutGitFile["AUTO_MERGE", GitSHA[ours] <> "\n"];
+			{
+				rrState[],
+				GitResetRepo[$Repo, "HEAD", "Soft"],
+				rrGitFilesExist[{"MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "MERGE_RR", "AUTO_MERGE"}],
+				GitResetRepo[$Repo, "HEAD", "Hard"] === ours,
+				rrState[],
+				rrGitFilesExist[{"MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "MERGE_RR", "AUTO_MERGE"}],
+				rrReadFile /@ {"c.txt", "d.txt"},
+				rrStatus[]
+			}
+		]]
+	,
+	{"Merge", $Failed, {True, True, True, True, True}, True, "None", {False, False, False, False, False}, {"ours", "d0"}, <||>}
+	,
+	{GitResetRepo::unmerged}
+	,
+	TestID -> "reset-repo-AbortConflictedMerge"
+]
+
+
+(* git merge --autostash keeps a stash of the local changes in MERGE_AUTOSTASH. git reset puts it on the stash list, so
+   that it isn't lost, and so does GitResetRepo. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2},
+			{c1, c2} = rrTwoCommits[];
+			rrPutGitFile["MERGE_HEAD", GitSHA[c1] <> "\n"];
+			rrPutGitFile["MERGE_AUTOSTASH", GitSHA[c1] <> "\n"];
+			{
+				GitResetRepo[$Repo, "HEAD", "Hard"] === c2,
+				rrState[],
+				rrGitFilesExist[{"MERGE_HEAD", "MERGE_AUTOSTASH"}],
+				ToGitObject[$Repo, "refs/stash"] === c1,
+				Rest[Last[rrReflog["refs/stash"]]] === {GitSHA[c1], "autostash"}
+			}
+		]]
+	,
+	{True, "None", {False, False}, True, True}
+	,
+	TestID -> "reset-repo-MergeAutostash"
+]
+
+
+(* A cherry-pick or revert of several commits keeps the commits still to do in sequencer/todo. As git reset does, a reset
+   ends the sequence when the commit in progress is the last one, and otherwise leaves the rest to git cherry-pick
+   --continue. *)
+VerificationTest[
+	Table[
+		rrWithRepo[
+			Module[{c1, c2},
+				rrWriteFile["a.txt", "a1"]; c1 = GitCommit[$Repo, "c1"];
+				rrWriteFile["a.txt", "a2"]; c2 = GitCommit[$Repo, "c2"];
+				CreateDirectory[rrGitFile["sequencer"]];
+				rrPutGitFile["sequencer", "head", GitSHA[c1] <> "\n"];
+				rrPutGitFile["sequencer", "todo", StringJoin[Table["pick " <> GitSHA[c1] <> " c1\n", picks]]];
+				rrPutGitFile["CHERRY_PICK_HEAD", GitSHA[c1] <> "\n"];
+				{GitResetRepo[$Repo, "HEAD", "Hard"] === c2, rrState[], rrGitFilesExist[{"CHERRY_PICK_HEAD", "sequencer"}]}
+			]],
+		{picks, {1, 2}}]
+	,
+	{{True, "None", {False, False}}, {True, "None", {False, True}}}
+	,
+	TestID -> "reset-repo-CherryPickSequence"
+]
+
+
+(* A rebase or a bisect stays in progress, as with git reset, which git rebase -i uses to edit commits. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2},
+			rrWriteFile["a.txt", "a1"]; c1 = GitCommit[$Repo, "c1"];
+			rrWriteFile["a.txt", "a2"]; c2 = GitCommit[$Repo, "c2"];
+			GitCheckoutReference[$Repo, c2];
+			CreateDirectory[rrGitFile["rebase-merge"]];
+			rrPutGitFile["rebase-merge", "head-name", "refs/heads/master\n"];
+			rrPutGitFile["rebase-merge", "onto", GitSHA[c1] <> "\n"];
+			rrPutGitFile["rebase-merge", "interactive", ""];
+			rrPutGitFile["REBASE_HEAD", GitSHA[c2] <> "\n"];
+			{
+				rrState[],
+				GitResetRepo[$Repo, "HEAD~1", "Soft"] === c1,
+				rrState[],
+				rrGitFilesExist[{"rebase-merge", "REBASE_HEAD"}],
+				ToGitObject[$Repo, "master"] === c2,
+				DeleteDirectory[rrGitFile["rebase-merge"], DeleteContents -> True];
+				DeleteFile[rrGitFile["REBASE_HEAD"]];
+				rrPutGitFile["BISECT_LOG", "git bisect start\n"];
+				rrPutGitFile["BISECT_START", "master\n"];
+				rrState[],
+				GitResetRepo[$Repo, c2, "Hard"] === c2,
+				rrState[],
+				rrGitFilesExist[{"BISECT_LOG", "BISECT_START"}]
+			}
+		]]
+	,
+	{"RebaseInteractive", True, "RebaseInteractive", {True, True}, True, "Bisect", True, "Bisect", {True, True}}
+	,
+	TestID -> "reset-repo-RebaseAndBisectKept"
+]
+
+
+(* ::Subsection:: *)
+(*HEAD*)
+
+
+(* A detached HEAD moves, and the branches stay. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2},
+			rrWriteFile["a.txt", "a1"]; c1 = GitCommit[$Repo, "c1"];
+			rrWriteFile["a.txt", "a2"]; c2 = GitCommit[$Repo, "c2"];
+			GitCheckoutReference[$Repo, c2];
+			{
+				GitProperties[$Repo, "DetachedHeadQ"],
+				GitResetRepo[$Repo, c1, "Hard"] === c1,
+				GitProperties[$Repo, "DetachedHeadQ"],
+				ToGitObject[$Repo, "HEAD"] === c1,
+				ToGitObject[$Repo, "master"] === c2,
+				rrReadFile["a.txt"],
+				ToGitObject[$Repo, "ORIG_HEAD"] === c2,
+				Last[rrReflog["HEAD"]] === {GitSHA[c2], GitSHA[c1], "reset: moving to " <> GitSHA[c1]}
+			}
+		]]
+	,
+	{True, True, True, True, True, "a1", True, True}
+	,
+	TestID -> "reset-repo-DetachedHead"
+]
+
+
+(* HEAD on a symbolic ref to a branch: the branch moves, and the symbolic refs stay. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2},
+			rrWriteFile["a.txt", "a1"]; c1 = GitCommit[$Repo, "c1"];
+			rrWriteFile["a.txt", "a2"]; c2 = GitCommit[$Repo, "c2"];
+			rrPutGitFile["refs", "heads", "alias", "ref: refs/heads/master\n"];
+			rrPutGitFile["HEAD", "ref: refs/heads/alias\n"];
+			{
+				GitResetRepo[$Repo, c1, "Hard"] === c1,
+				ToGitObject[$Repo, "master"] === c1,
+				ReadString[rrGitFile["HEAD"]],
+				ReadString[rrGitFile["refs", "heads", "alias"]],
+				rrReadFile["a.txt"]
+			}
+		]]
+	,
+	{True, True, "ref: refs/heads/alias\n", "ref: refs/heads/master\n", "a1"}
+	,
+	TestID -> "reset-repo-SymbolicRefs"
+]
+
+
+(* With an unborn HEAD (as in a new repo), a reset to HEAD resets the index to no files, and with "Hard", removes the
+   files that were added, as git reset does. HEAD stays unborn, and GitResetRepo returns None. *)
+VerificationTest[
+	rrWithRepo[
+		{
+			rrWriteFile["a.txt", "a"]; rrWriteFile["b.txt", "b"];
+			rrPutFile["u.txt", "u"];
+			GitResetRepo[$Repo, "HEAD", "Soft"],
+			rrStatus[],
+			GitResetRepo[$Repo, "HEAD"],
+			rrStatus[],
+			GitAdd[$Repo, rrFile["a.txt"]];
+			GitResetRepo[$Repo, "@", "Hard"],
+			rrReadFile /@ {"a.txt", "b.txt", "u.txt"},
+			rrStatus[],
+			GitResetRepo[$Repo, "master"],
+			rrGitFilesExist[{"ORIG_HEAD", "logs"}],
+			GitProperties[$Repo, "UnbornHeadQ"]
+		}]
+	,
+	{
+		None, <|"New" -> {"u.txt"}, "IndexNew" -> {"a.txt", "b.txt"}|>,
+		None, <|"New" -> {"a.txt", "b.txt", "u.txt"}|>,
+		None, {None, "b", "u"}, <|"New" -> {"b.txt", "u.txt"}|>,
+		$Failed, {False, False}, True
+	}
+	,
+	{GitResetRepo::badcommitish}
+	,
+	TestID -> "reset-repo-UnbornHead"
+]
+
+
+(* HEAD on a branch that doesn't exist yet (as after git checkout --orphan): a reset to a commit creates the branch there.
+   As git does, it removes ORIG_HEAD, as HEAD was on no commit. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1},
+			rrWriteFile["a.txt", "a1"]; c1 = GitCommit[$Repo, "c1"];
+			rrPutGitFile["ORIG_HEAD", GitSHA[c1] <> "\n"];
+			rrPutGitFile["HEAD", "ref: refs/heads/orphan\n"];
+			{
+				GitResetRepo[$Repo, "master", "Soft"] === c1,
+				GitProperties[$Repo, "HeadBranch"],
+				ToGitObject[$Repo, "orphan"] === c1,
+				rrGitFilesExist[{"ORIG_HEAD"}],
+				Last[rrReflog["refs/heads/orphan"]] === {StringRepeat["0", 40], GitSHA[c1], "reset: moving to master"}
+			}
+		]]
+	,
+	{True, "orphan", True, {False}, True}
+	,
+	TestID -> "reset-repo-UnbornBranch"
+]
+
+
+(* ::Subsection:: *)
+(*The working tree*)
+
+
+(* A "Hard" reset removes the files which the index has and the commit hasn't (like a new file that was added), and leaves
+   untracked files alone, ignored or not, unless they are in the way of the commit's files, as git reset --hard does. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2},
+			rrWriteFile[".gitignore", "*.log\n"]; rrWriteFile["a.txt", "a1"];
+			c1 = GitCommit[$Repo, "c1"];
+			rrWriteFile["b.txt", "b2"];
+			c2 = GitCommit[$Repo, "c2"];
+			rrWriteFile["new.txt", "added"];
+			rrPutFile["untracked.txt", "untracked"];
+			rrPutFile["ignored.log", "ignored"];
+			CreateDirectory[rrFile["dir"]];
+			rrPutFile["dir", "u.txt", "untracked in a directory"];
+			{
+				GitResetRepo[$Repo, c1, "Hard"] === c1,
+				rrReadFile /@ {"a.txt", "b.txt", "new.txt", "untracked.txt", "ignored.log"},
+				rrReadFile["dir", "u.txt"],
+				rrStatus[],
+				rrPutFile["b.txt", "untracked b"];
+				GitResetRepo[$Repo, c2, "Hard"] === c2,
+				rrReadFile["b.txt"],
+				rrStatus[]
+			}
+		]]
+	,
+	{
+		True, {"a1", None, None, "untracked", "ignored"}, "untracked in a directory", <|"New" -> {"dir/", "untracked.txt"}|>,
+		True, "b2", <|"New" -> {"dir/", "untracked.txt"}|>
+	}
+	,
+	TestID -> "reset-repo-UntrackedFilesKept"
+]
+
+
+(* git reset --hard leaves the working trees of submodules alone: of one that the commit doesn't have, and of one that it
+   has but the index hasn't. (libgit2's checkout deleted their directories, with any changes in them.) *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2},
+			rrWriteFile["a.txt", "a1"]; c1 = GitCommit[$Repo, "c1"];
+			c2 = GitCommit[$Repo, "c2", GitWriteTree[{
+					<|"Object" -> GitWriteBlob[$Repo, "a1"], "Name" -> "a.txt", "FileMode" -> "Blob"|>,
+					<|"Object" -> c1, "Name" -> "sub", "FileMode" -> "Commit"|>}], {GitSHA[c1]}];
+			CreateDirectory[rrFile["sub"]];
+			rrPutFile["sub", "x.txt", "a file of the submodule"];
+			{
+				GitResetRepo[$Repo, c2, "Hard"] === c2,
+				rrReadFile["sub", "x.txt"],
+				GitResetRepo[$Repo, c1, "Hard"] === c1,
+				rrReadFile["sub", "x.txt"]
+			}
+		]]
+	,
+	{True, "a file of the submodule", True, "a file of the submodule"}
+	,
+	TestID -> "reset-repo-SubmodulesKept"
+]
+
+
+(* ::Subsection:: *)
+(*Refusals and bad arguments*)
+
+
+(* In a bare repo, only a "Soft" reset is done: git refuses the others, which need an index. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2},
+			c1 = rrCommit[<|"a" -> "a1"|>, {}];
+			c2 = rrCommit[<|"a" -> "a2"|>, {c1}];
+			GitCreateBranch[$Repo, "master", c2];
+			{
+				GitResetRepo[$Repo, "master~1", "Mixed"],
+				GitResetRepo[$Repo, "master~1", "Hard"],
+				ToGitObject[$Repo, "master"] === c2,
+				GitResetRepo[$Repo, "master~1", "Soft"] === c1,
+				ToGitObject[$Repo, "HEAD"] === c1,
+				ToGitObject[$Repo, "ORIG_HEAD"] === c2
+			}
+		], "Bare" -> True]
+	,
+	{$Failed, $Failed, True, True, True, True}
+	,
+	{GitResetRepo::barerepo, GitResetRepo::barerepo}
+	,
+	TestID -> "reset-repo-BareRepo"
+]
+
+
+(* As git does, nothing is reset while another program has the index locked. A "Soft" reset doesn't change the index. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2},
+			{c1, c2} = rrTwoCommits[];
+			rrPutGitFile["index.lock", ""];
+			{
+				GitResetRepo[$Repo, c1, "Mixed"],
+				GitResetRepo[$Repo, c1, "Hard"],
+				ToGitObject[$Repo, "HEAD"] === c2,
+				rrGitFilesExist[{"ORIG_HEAD"}],
+				rrReadFile /@ {"a.txt", "b.txt"},
+				GitResetRepo[$Repo, c1, "Soft"] === c1,
+				DeleteFile[rrGitFile["index.lock"]];
+				rrStatus[]
+			}
+		]]
+	,
+	{$Failed, $Failed, True, {False}, {"a-staged", "b-unstaged"}, True,
+		<|"Modified" -> {"b.txt"}, "IndexNew" -> {"c.txt"}, "IndexModified" -> {"a.txt", "b.txt"}|>}
+	,
+	{GitResetRepo::cantwriteindex, GitResetRepo::cantwriteindex}
+	,
+	TestID -> "reset-repo-IndexLocked"
+]
+
+
+(* What isn't a commit, or a mode *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2},
+			{c1, c2} = rrTwoCommits[];
+			{
+				GitResetRepo[$Repo, "nonexistent"],
+				GitResetRepo[$Repo, "HEAD^{tree}", "Hard"],
+				GitResetRepo[$Repo, "HEAD", "Medium"],
+				GitResetRepo[$Repo, "HEAD", Hard],
+				ToGitObject[$Repo, "HEAD"] === c2,
+				rrGitFilesExist[{"ORIG_HEAD"}],
+				rrReadFile /@ {"a.txt", "b.txt"},
+				rrStatus[]
+			}
+		]]
+	,
+	{$Failed, $Failed, $Failed, $Failed, True, {False}, {"a-staged", "b-unstaged"},
+		<|"Modified" -> {"b.txt"}, "IndexModified" -> {"a.txt"}|>}
+	,
+	{GitResetRepo::badcommitish, GitResetRepo::badcommitish, GitResetRepo::badmode, GitResetRepo::badmode}
+	,
+	TestID -> "reset-repo-BadCommitOrMode"
+]
+
+
+VerificationTest[
+	rrWithRepo[{GitResetRepo[$Repo], GitResetRepo[$Repo, 1]}]
+	,
+	{$Failed, $Failed}
+	,
+	{GitResetRepo::invalidarguments, GitResetRepo::invalidarguments}
+	,
+	TestID -> "reset-repo-InvalidArguments"
+]
+
+
+VerificationTest[
+	rrWithRepo[{GitResetRepo[$RepoDirectory, "HEAD"], GitResetRepo[$Repo, "HEAD", "Hard", "extra"]}]
+	,
+	{$Failed, $Failed}
+	,
+	{GitResetRepo::invalidarguments, GitResetRepo::invalidarguments}
+	,
+	TestID -> "reset-repo-InvalidArgumentsNotARepo"
+]
+
+
+(* ::Subsection:: *)
+(*Compared with git reset*)
+
+
+(* ::Text:: *)
+(*Where git 2.24 or later is installed (the Wolfram Engine images that CI tests in may not have git), these tests make repos with git, and compare what git reset does to one copy with what GitResetRepo does to another. (git reset ends a sequence of cherry-picks since git 2.24.)*)
+
+
+(* {major, minor} of git --version, or None *)
+$rrGitVersion = Replace[Quiet[RunProcess[{"git", "--version"}]], {
+	KeyValuePattern[{"ExitCode" -> 0, "StandardOutput" -> out_String}] :>
+		First[StringCases[out, "git version " ~~ major:DigitCharacter.. ~~ "." ~~ minor:DigitCharacter.. :>
+			FromDigits /@ {major, minor}, 1], None],
+	_ -> None}];
+$rrGitInstalled = MatchQ[$rrGitVersion, {major_, minor_} /; major > 2 || major == 2 && minor >= 24];
+If[!$rrGitInstalled, Print["git 2.24 or later is not installed (", $rrGitVersion, "): the comparisons with git reset are skipped."]];
+
+rrGit[dir_String, args__String] := RunProcess[{"git", "-c", "core.editor=true", "-C", dir, args}];
+(* a git command which is to succeed *)
+rrGitDo[dir_String, args__String] :=
+	With[{result = rrGit[dir, args]},
+		If[result["ExitCode"] =!= 0, Print["git ", StringRiffle[{args}], " failed: ", result["StandardError"]]];
+		result["StandardOutput"]];
+rrGitWrite[dir_String, path_String, content_String] := Export[FileNameJoin[{dir, path}], content, "Text"];
+
+(* Repos made with git in dir, in the states to compare a reset in *)
+rrGitRepo["dirty", dir_] := (
+	rrGitDo[dir, "init", "-q"];
+	rrGitWrite[dir, ".gitignore", "*.log\n"]; rrGitWrite[dir, "a.txt", "a1"]; rrGitWrite[dir, "b.txt", "b1"];
+	rrGitDo[dir, "add", "-A"]; rrGitDo[dir, "commit", "-q", "-m", "c1"];
+	rrGitWrite[dir, "a.txt", "a2"]; rrGitWrite[dir, "b.txt", "b2"]; rrGitWrite[dir, "c.txt", "c2"];
+	rrGitDo[dir, "add", "-A"]; rrGitDo[dir, "commit", "-q", "-m", "c2"];
+	rrGitWrite[dir, "a.txt", "a-staged"]; rrGitWrite[dir, "new.txt", "new"]; rrGitDo[dir, "add", "a.txt", "new.txt"];
+	rrGitWrite[dir, "b.txt", "b-unstaged"]; rrGitWrite[dir, "u.txt", "untracked"]; rrGitWrite[dir, "i.log", "ignored"]);
+(* master and feature change f.txt, and feature adds h.txt *)
+rrGitRepo["branches", dir_] := (
+	rrGitDo[dir, "init", "-q"];
+	rrGitWrite[dir, "f.txt", "base"]; rrGitWrite[dir, "g.txt", "g0"];
+	rrGitDo[dir, "add", "-A"]; rrGitDo[dir, "commit", "-q", "-m", "base"];
+	rrGitDo[dir, "checkout", "-q", "-b", "feature"];
+	rrGitWrite[dir, "f.txt", "theirs"]; rrGitWrite[dir, "h.txt", "h"];
+	rrGitDo[dir, "add", "-A"]; rrGitDo[dir, "commit", "-q", "-m", "feature"];
+	rrGitDo[dir, "checkout", "-q", "master"];
+	rrGitWrite[dir, "f.txt", "ours"]; rrGitWrite[dir, "g.txt", "g1"];
+	rrGitDo[dir, "add", "-A"]; rrGitDo[dir, "commit", "-q", "-m", "ours"];
+	rrGitWrite[dir, "u.txt", "untracked"]);
+rrGitRepo["merge", dir_] := (rrGitRepo["branches", dir]; rrGit[dir, "merge", "feature"]);
+rrGitRepo["cherry-pick", dir_] := (rrGitRepo["branches", dir]; rrGit[dir, "cherry-pick", "feature"]);
+rrGitRepo["revert", dir_] := (rrGitRepo["branches", dir]; rrGit[dir, "revert", "feature"]; rrGitWrite[dir, "g.txt", "local"]);
+(* the stash of the local change to g.txt stays in MERGE_AUTOSTASH *)
+rrGitRepo["autostash", dir_] := (rrGitRepo["branches", dir]; rrGitWrite[dir, "g.txt", "local"]; rrGit[dir, "merge", "--autostash", "feature"]);
+(* a cherry-pick of the two commits of feature, which stops on the first *)
+rrGitRepo["cherry-picks", dir_] := (
+	rrGitRepo["branches", dir];
+	rrGitDo[dir, "checkout", "-q", "feature"];
+	rrGitWrite[dir, "k.txt", "k"]; rrGitDo[dir, "add", "k.txt"]; rrGitDo[dir, "commit", "-q", "-m", "k"];
+	rrGitDo[dir, "checkout", "-q", "master"];
+	rrGit[dir, "cherry-pick", "master..feature"]);
+(* the same, which stops on the last *)
+rrGitRepo["cherry-picks-last", dir_] := (
+	rrGitRepo["branches", dir];
+	rrGitDo[dir, "checkout", "-q", "-b", "other", "master~1"];
+	rrGitWrite[dir, "k.txt", "k"]; rrGitDo[dir, "add", "k.txt"]; rrGitDo[dir, "commit", "-q", "-m", "k"];
+	rrGitDo[dir, "checkout", "-q", "master"];
+	rrGit[dir, "cherry-pick", "other", "feature"]);
+rrGitRepo["rebase", dir_] := (rrGitRepo["branches", dir]; rrGitDo[dir, "checkout", "-q", "feature"]; rrGit[dir, "rebase", "master"]);
+rrGitRepo["detached", dir_] := (rrGitRepo["branches", dir]; rrGitDo[dir, "checkout", "-q", "--detach", "feature"]; rrGitWrite[dir, "f.txt", "changed"]);
+rrGitRepo["unborn", dir_] := (
+	rrGitDo[dir, "init", "-q"];
+	rrGitWrite[dir, "a.txt", "a"]; rrGitWrite[dir, "b.txt", "b"]; rrGitDo[dir, "add", "-A"];
+	rrGitWrite[dir, "u.txt", "u"]);
+
+(* What a reset can change in a repo, as git sees it *)
+$rrOperationFiles = {"MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "MERGE_AUTOSTASH", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+	"rebase-merge", "rebase-apply", "sequencer"};
+rrGitState[dir_String] := <|
+	"HEAD" -> rrGit[dir, "rev-parse", "-q", "--verify", "HEAD"]["StandardOutput"],
+	"HeadRef" -> rrGit[dir, "symbolic-ref", "-q", "HEAD"]["StandardOutput"],
+	"ORIG_HEAD" -> rrGit[dir, "rev-parse", "-q", "--verify", "ORIG_HEAD"]["StandardOutput"],
+	"Branches" -> rrGit[dir, "for-each-ref", "--format=%(refname) %(objectname)"]["StandardOutput"],
+	"Index" -> rrGit[dir, "ls-files", "-s"]["StandardOutput"],
+	"Status" -> rrGit[dir, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignored"]["StandardOutput"],
+	"Files" -> Association[
+		(FileNameDrop[#, FileNameDepth[dir]] -> ReadString[#])& /@
+			Select[FileNames[All, dir, Infinity], !DirectoryQ[#] && !StringContainsQ[#, ".git" <> $PathnameSeparator]&]],
+	"OperationFiles" -> Select[$rrOperationFiles, FileExistsQ[FileNameJoin[{dir, ".git", #}]]&],
+	"Reflogs" -> (rrReflogOf[FileNameJoin[{dir, ".git"}], #]& /@ {"HEAD", "refs/heads/master", "refs/heads/feature"}),
+	"Stashes" -> rrReflogOf[FileNameJoin[{dir, ".git"}], "refs/stash"]
+|>;
+
+(* Resets a copy of a repo of gitRepo with git reset, and another with GitResetRepo, and gives True if both succeed or
+   both fail, with the same results, or else what differs. *)
+rrCompareWithGitReset[repo_String, rev_String, mode_String] :=
+	Module[{dir, gitDir, gitLinkDir, gitResult, gitLinkResult, gitLinkRepo, gitStateAfter, gitLinkStateAfter},
+		dir = FileNameJoin[{$rrTestRoot, "git-" <> ToString[++$rrCount]}];
+		gitDir = dir <> "-git";
+		gitLinkDir = dir <> "-gitlink";
+		CreateDirectory[gitDir];
+		rrGitRepo[repo, gitDir];
+		CopyDirectory[gitDir, gitLinkDir];
+		gitResult = rrGit[gitDir, "reset", "--" <> ToLowerCase[mode], rev, "--"]["ExitCode"] === 0;
+		gitLinkRepo = GitOpen[gitLinkDir];
+		gitLinkResult = Quiet[GitResetRepo[gitLinkRepo, rev, mode]] =!= $Failed;
+		GitClose[gitLinkRepo];
+		gitStateAfter = rrGitState[gitDir];
+		gitLinkStateAfter = rrGitState[gitLinkDir];
+		Quiet[DeleteDirectory[#, DeleteContents -> True]& /@ {gitDir, gitLinkDir}];
+		If[gitResult === gitLinkResult && gitStateAfter === gitLinkStateAfter,
+			True,
+			{repo, rev, mode, "git" -> gitResult, "GitLink" -> gitLinkResult,
+				Select[Keys[gitStateAfter], gitStateAfter[#] =!= gitLinkStateAfter[#]&],
+				gitStateAfter, gitLinkStateAfter}]
+	];
+
+
+If[$rrGitInstalled,
+	VerificationTest[
+		Flatten[{
+			Table[rrCompareWithGitReset["dirty", rev, mode], {rev, {"HEAD~1", "HEAD"}}, {mode, {"Soft", "Mixed", "Hard"}}],
+			Table[rrCompareWithGitReset["unborn", "HEAD", mode], {mode, {"Soft", "Mixed", "Hard"}}]
+		}]
+		,
+		ConstantArray[True, 9]
+		,
+		TestID -> "reset-repo-GitResetLocalChanges"
+	]
+]
+
+
+If[$rrGitInstalled,
+	VerificationTest[
+		Flatten[Table[rrCompareWithGitReset[repo, rev, mode],
+			{repo, {"merge", "cherry-pick", "revert", "autostash", "cherry-picks", "cherry-picks-last"}}, {rev, {"HEAD", "HEAD~1"}},
+			{mode, {"Soft", "Mixed", "Hard"}}]]
+		,
+		ConstantArray[True, 36]
+		,
+		TestID -> "reset-repo-GitResetConflicts"
+	]
+]
+
+
+If[$rrGitInstalled,
+	VerificationTest[
+		Flatten[{
+			Table[rrCompareWithGitReset["rebase", rev, mode], {rev, {"HEAD", "feature"}}, {mode, {"Soft", "Mixed", "Hard"}}],
+			Table[rrCompareWithGitReset["detached", rev, mode], {rev, {"master", "HEAD~1"}}, {mode, {"Soft", "Mixed", "Hard"}}]
+		}]
+		,
+		ConstantArray[True, 12]
+		,
+		TestID -> "reset-repo-GitResetRebaseAndDetachedHead"
+	]
+]
+
+
+Quiet[DeleteDirectory[$rrTestRoot, DeleteContents->True]];
+
+
+EndTestSection[]
