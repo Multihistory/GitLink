@@ -36,7 +36,7 @@ $built = CreateDirectory[];
 
 Needs["PacletTools`"];
 Print["Building the documentation with PacletTools ", First[PacletFind["PacletTools"]]["Version"], " in Wolfram ",
-  $VersionNumber];
+  $Version];
 {$time, $result} = AbsoluteTiming[PacletTools`PacletDocumentationBuild[$source, $built]];
 If[!MatchQ[$result, _Success], fail["the documentation build failed: ", $result]];
 $counts = AssociationThread[{"Built", "Skipped", "Failed"},
