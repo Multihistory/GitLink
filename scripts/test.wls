@@ -89,10 +89,11 @@ $testFiles = If[$testNames === {},
    end counts as a failure: in Wolfram 12, a file with a syntax error gives a report with no failed tests and an
    event such as {date, message} in its "TestResults" (later versions give one with no results). *)
 reportFailures[file_, report_] :=
-  Module[{results = Values[report["TestResults"]], failures = report["TestsFailedCount"]},
+  Module[{results = Values[report["TestResults"]], failures = report["TestsFailedCount"], events = 0},
     Do[
       Which[
         !StringQ[result["Outcome"]],
+          events++;
           Print["FAILED: ", ToString[result, InputForm]],
         result["Outcome"] =!= "Success",
           Print["FAILED (", result["Outcome"], "): ", result["TestID"]];
@@ -107,7 +108,7 @@ reportFailures[file_, report_] :=
     Which[
       Length[results] == 0,
         Print["FAILED: no tests ran"]; failures++,
-      failures == 0 && (report["AllTestsSucceeded"] =!= True || TrueQ[Quiet[report["Aborted"]]]),
+      failures == 0 && (events > 0 || report["AllTestsSucceeded"] =!= True || TrueQ[Quiet[report["Aborted"]]]),
         Print["FAILED: ", FileBaseName[file], " did not run to the end"]; failures++
     ];
     failures
