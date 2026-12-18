@@ -159,9 +159,59 @@ jobs:
           path: GitLink/LibraryResources/${{ matrix.system-id }}
           if-no-files-found: error
 
+  docs:
+    name: Build documentation
+    runs-on: ubuntu-24.04
+    # The build takes a few minutes. Its front end could hang, so it also has a hard time limit below.
+    timeout-minutes: 30
+    outputs:
+      built: ${{ steps.build.outputs.built }}
+    steps:
+      - name: Check for activation keys
+        id: keys
+        env:
+          WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
+        run: |
+          if [ -n "${WOLFRAM_ACTIVATION_KEYS}" ]; then
+            # GitHub masks the whole secret, but not each key in it.
+            for key in ${WOLFRAM_ACTIVATION_KEYS}; do echo "::add-mask::${key}"; done
+            echo "available=true" >> "${GITHUB_OUTPUT}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            # Otherwise the release would get the unbuilt pages, which have no search index.
+            echo "::error::The WOLFRAM_ACTIVATION_KEYS secret is not set, and releases need the built documentation."
+            exit 1
+          else
+            echo "::warning::The WOLFRAM_ACTIVATION_KEYS secret is not set, so the paclet gets the unbuilt documentation."
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.keys.outputs.available == 'true'
+
+      - name: Build documentation
+        id: build
+        if: steps.keys.outputs.available == 'true'
+        env:
+          WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
+        # In the 15.0 image of the tests (WOLFRAM_SDK_IMAGE), run as the test job runs it. PacletDocumentationBuild
+        # starts a front end, which gets the license that the activation saves.
+        run: |
+          docker run --rm --user root -e WOLFRAM_ACTIVATION_KEYS -v "${PWD}:/work" -w /work --entrypoint /bin/bash \
+            "${WOLFRAM_SDK_IMAGE}" \
+            -c "scripts/activate-wolfram-engine.sh &&
+              timeout -s KILL 20m wolframscript -file scripts/build-docs.wls build/documentation;
+              status=\$?; chown -R $(id -u):$(id -g) build; exit \$status"
+          echo "built=true" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.build.outputs.built == 'true'
+        with:
+          name: documentation
+          path: build/documentation
+          if-no-files-found: error
+
   paclet:
     name: Pack paclet
-    needs: build
+    needs: [build, docs]
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -193,8 +243,39 @@ jobs:
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
           echo "Paclet version: ${version}"
 
+      - uses: actions/download-artifact@v8
+        if: needs.docs.outputs.built == 'true'
+        with:
+          name: documentation
+          path: build/documentation
+
       - name: Pack
-        run: scripts/pack-paclet.sh "${{ steps.version.outputs.version }}" build/paclet --require-all-platforms
+        env:
+          DOCS_BUILT: ${{ needs.docs.outputs.built }}
+        run: |
+          if [[ "${DOCS_BUILT}" == true ]]; then
+            documentation=(--documentation build/documentation/Documentation)
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "::error::The documentation wasn't built, and releases need it."
+            exit 1
+          else
+            documentation=()
+          fi
+          scripts/pack-paclet.sh "${{ steps.version.outputs.version }}" build/paclet --require-all-platforms \
+            "${documentation[@]}"
+
+      - name: Check documentation
+        if: needs.docs.outputs.built == 'true'
+        run: |
+          # The built pages and both search indexes: Wolfram 12 can't read SearchIndex, and makes its own from Index.
+          contents="$(unzip -Z1 build/paclet/GitLink-*.paclet)"
+          for path in ReferencePages/Symbols/GitOpen.nb 'ReferencePages/Symbols/$GitCredentialsFile.nb' \
+            Guides/GitInterfaces.nb SearchIndex/ Index/; do
+            if ! grep -qF "/Documentation/English/${path}" <<<"${contents}"; then
+              echo "::error::The paclet has no Documentation/English/${path}."
+              exit 1
+            fi
+          done
 
       - uses: actions/upload-artifact@v7
         with:
@@ -271,7 +352,7 @@ jobs:
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [paclet, test]
+    needs: [paclet, test, docs]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

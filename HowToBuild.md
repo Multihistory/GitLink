@@ -1,11 +1,13 @@
 ## How to build GitLink
 
 GitLink has two parts: the Wolfram Language package in [GitLink](GitLink), and a shared library loaded with LibraryLink
-that wraps [libgit2](https://libgit2.org). This document covers how to build, test and pack the library.
+that wraps [libgit2](https://libgit2.org). This document covers how to build, test and pack the library, and how to
+build the documentation.
 
 [CI](.github/workflows/ci.yml) builds the library for all the supported platforms (MacOSX-ARM64, MacOSX-x86-64,
-Linux-x86-64 and Windows-x86-64), checks it, packs the paclet, tests the paclet on Linux in Wolfram Engine 15.0, 12.3.0
-and 12.1.1 (the last release of 12.1, the oldest version GitLink supports), and publishes a release for each `v*` tag.
+Linux-x86-64 and Windows-x86-64) and the documentation, checks the library, packs the paclet, tests the paclet on
+Linux in Wolfram Engine 15.0, 12.3.0 and 12.1.1 (the last release of 12.1, the oldest version GitLink supports), and
+publishes a release for each `v*` tag.
 
 #### Prerequisites
 
@@ -83,11 +85,36 @@ The code that expands 8.3 short names in the paths given to GitAdd and GitReset 
 has a test program of its own, which CI runs on Windows: configure with `-DGITLINK_BUILD_TESTS=ON`, then build and run
 the `windowsPathsTest` target. (On other systems, it only checks that paths are left alone.)
 
+#### Building the documentation
+
+The reference pages and guides in `GitLink/Documentation` are authoring notebooks. To build them into the pages that
+the Documentation Center shows, with a search index, run:
+
+    wolframscript -file scripts/build-docs.wls
+
+This writes them to `build/documentation/Documentation` (give another directory as an argument to write to
+`<directory>/Documentation`). It runs `PacletDocumentationBuild`, which starts a front end, but doesn't need GitLink's
+library. It's tested with Wolfram 15.0, which CI builds with. It gives the label at the top left of each page a plain
+color instead of the `LightDarkSwitched` one that Wolfram 15.0 gives it, which versions before 14.2 can't show. The
+script fails if a page fails to build, or if a built page has a placeholder ("XXXX") or a link to a page that doesn't
+exist. Pages marked as future, such as GitResetRepo's, aren't built, and links to them only give a warning. The build
+takes a minute or a few, but a front end that can't start can make it hang, so CI runs it under `timeout`.
+
+To run it in a sandboxed kernel, as for the tests above, also copy the password file to
+`$userbase/Licensing/mathpass`, because the front end doesn't get the kernel's `-pwfile`.
+
+Edit the pages in the kernel, with `Get` and `Export[file, notebook, "NB"]`, or in a front end that has their
+style sheets. Wolfram 15 doesn't have `FunctionPageStyles.nb` and `GuidePageStyles.nb`, so a page that its front
+end saves can lose its cell groups.
+
 #### Packing
 
 `scripts/pack-paclet.sh <version>` packs `GitLink` with the libraries in `GitLink/LibraryResources` into
 `build/paclet/GitLink-<version>.paclet`. Releases use dates as versions (`2026.12.17`), so that they are newer than the
 paclets Wolfram Research released.
+
+The paclet gets the unbuilt pages of `GitLink/Documentation` unless you pass the built documentation with
+`--documentation build/documentation/Documentation`, as CI does. Releases need the built documentation.
 
 #### Updating the dependencies
 
