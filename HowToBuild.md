@@ -80,6 +80,9 @@ macOS, for example:
       /Applications/Wolfram.app/Contents/MacOS/WolframKernel -pwfile ~/Library/Wolfram/Licensing/mathpass \
       -script scripts/test.wls GitLink-x.paclet
 
+`test.wls` also fails a test file that can't be read to the end, such as one with a syntax error, which Wolfram 12's
+`TestReport` doesn't count as a failure. Before it runs the tests, it checks that it does so in the kernel it runs in.
+
 The code that expands 8.3 short names in the paths given to GitAdd and GitReset on Windows
 ([src/classes/WindowsPaths.cpp](src/classes/WindowsPaths.cpp)) is only tested with a mock by the kernel tests, so it
 has a test program of its own, which CI runs on Windows: configure with `-DGITLINK_BUILD_TESTS=ON`, then build and run

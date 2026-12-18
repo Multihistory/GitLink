@@ -8,7 +8,8 @@
      wolframscript -file scripts/test.wls GitLink-x.paclet    installs the paclet file and tests it
      wolframscript -file scripts/test.wls Commit Tag          runs only tests/Commit.wl and tests/Tag.wl
 
-   (or WolframKernel -script scripts/test.wls ...). Exits with 1 if a test fails, or if GitLink could not be loaded.
+   (or WolframKernel -script scripts/test.wls ...). Exits with 1 if a test fails, if a test file can't be read to the
+   end (e.g., for a syntax error), or if GitLink could not be loaded.
    If the environment variable GITLINK_TEST_PASSED_FILE is set, it also writes that file when all the tests pass, so
    that CI doesn't depend on the exit status alone, which old versions of wolframscript may not pass on. *)
 
@@ -81,11 +82,48 @@ $testFiles = If[$testNames === {},
   FileNameJoin[{$GitLinkTestDirectory, # <> ".wl"}] & /@ $testNames
 ];
 
+(* Prints the failures in the TestReport of a test file, and gives how many there are. A file that didn't run to the
+   end counts as a failure: in Wolfram 12, a file with a syntax error gives a report with no failed tests and an
+   event such as {date, message} in its "TestResults" (later versions give one with no results). *)
+reportFailures[file_, report_] :=
+  Module[{results = Values[report["TestResults"]], failures = report["TestsFailedCount"]},
+    Do[
+      Which[
+        !StringQ[result["Outcome"]],
+          Print["FAILED: ", ToString[result, InputForm]],
+        result["Outcome"] =!= "Success",
+          Print["FAILED (", result["Outcome"], "): ", result["TestID"]];
+          Print["  input:    ", ToString[result["Input"], InputForm]];
+          Print["  expected: ", ToString[result["ExpectedOutput"], InputForm]];
+          Print["  actual:   ", ToString[result["ActualOutput"], InputForm]];
+          If[result["ExpectedMessages"] =!= result["ActualMessages"],
+            Print["  messages: ", ToString[result["ActualMessages"], InputForm]]]
+      ],
+      {result, results}];
+    Print[FileBaseName[file], ": ", report["TestsSucceededCount"], " passed, ", failures, " failed"];
+    Which[
+      Length[results] == 0,
+        Print["FAILED: no tests ran"]; failures++,
+      failures == 0 && (report["AllTestsSucceeded"] =!= True || TrueQ[Quiet[report["Aborted"]]]),
+        Print["FAILED: ", FileBaseName[file], " did not run to the end"]; failures++
+    ];
+    failures
+  ];
+
 $failed = 0;
 (* The tests make their repos in fixed directories under $TemporaryDirectory, so give each run a $TemporaryDirectory of
    its own, so that runs at the same time (in different Wolfram versions, say) don't share them. *)
 $runDirectory = CreateDirectory[];
 $scratchDirectories = {$testHome, $runDirectory};
+
+(* Check that a test file with a syntax error counts as failed in this Wolfram version, as a test that uses newer
+   syntax would otherwise be skipped silently. *)
+With[{file = FileNameJoin[{$runDirectory, "SyntaxError.wl"}]},
+  Export[file, "VerificationTest[1, 1]\n\nVerificationTest[f[1, ]\n", "Text"];
+  If[Block[{Print}, reportFailures[file, Quiet[TestReport[file]]]] == 0,
+    fail["a test file with a syntax error does not count as failed"]];
+  DeleteFile[file]];
+
 Block[{$TemporaryDirectory = $runDirectory}, Do[
   Print["\n=== ", FileBaseName[file]];
   (* Run each file in an empty directory, so that it can't change the checkout. *)
@@ -95,20 +133,7 @@ Block[{$TemporaryDirectory = $runDirectory}, Do[
   report = TestReport[file];
   (* Undo the SetDirectory calls a failed test may have left. *)
   While[Length[DirectoryStack[]] >= $directoryStackDepth, ResetDirectory[]];
-  results = Values[report["TestResults"]];
-  Do[
-    If[result["Outcome"] =!= "Success",
-      Print["FAILED (", result["Outcome"], "): ", result["TestID"]];
-      Print["  input:    ", ToString[result["Input"], InputForm]];
-      Print["  expected: ", ToString[result["ExpectedOutput"], InputForm]];
-      Print["  actual:   ", ToString[result["ActualOutput"], InputForm]];
-      If[result["ExpectedMessages"] =!= result["ActualMessages"],
-        Print["  messages: ", ToString[result["ActualMessages"], InputForm]]]
-    ],
-    {result, results}];
-  Print[FileBaseName[file], ": ", report["TestsSucceededCount"], " passed, ", report["TestsFailedCount"], " failed"];
-  $failed += report["TestsFailedCount"];
-  If[Length[results] == 0, Print["FAILED: no tests ran"]; $failed++],
+  $failed += reportFailures[file, report],
   {file, $testFiles}]];
 
 (* Remove the directories the tests ran in. *)
