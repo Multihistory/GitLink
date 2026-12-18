@@ -49,6 +49,8 @@ VerificationTest[
 			"?\"\n<< \\!x\n?\"\n",
 			"?(*\nGitLinkTestCtx2\\!Bad`x\n?*)\n",
 			"?(*c*)\"\n<< \\!x\n?(*c*)\"\n",
+			"?(*c*)\"*)\nGitLinkTestCtx3\\!Bad`x\n?(*c*)\"*)\n",
+			"?(*c*) \"\nGitLinkTestCtx4\\!Bad`x\n?(*c*) \"\n",
 			"f[\\\\!x]",
 			"\\\" \\!x \"",
 			"(* c *)?\"\n<< \\!x\n(* c *)?\"\n",
@@ -61,8 +63,32 @@ VerificationTest[
 			Select[Names["Global`*"], StringContainsQ[#, fdd0]&],
 			Select[Names["System`*"], StringContainsQ[#, fdd0]&]}
 	],
-	{ConstantArray["linearsyntax", 22], {}, {}, {}},
+	{ConstantArray["linearsyntax", 24], {}, {}, {}},
 	TestID -> "held-expressions-refuses-linear-syntax-outside-strings"
+]
+
+
+(* ::Text:: *)
+(*Exotic prefix ? Information forms (such as ?;" or ?1") combined with \! are also refused without evaluating any code.*)
+
+
+VerificationTest[
+	Module[{repo = GitInit[heldTestPath["linear-syntax-exotic-info"]], refused, rLine, rEval},
+		ClearAll[Global`heldExoticInfoHit];
+		refused = Quiet[Check[
+			GitReadBlob[GitWriteBlob[repo, #], "HeldExpressions"],
+			"linearsyntax", GitReadBlob::linearsyntax], GitReadBlob::linearsyntax]&;
+		rLine = refused /@ {
+			"?;\"\n<< \\!x\n?;\"\n",
+			"?1\"\n<< \\!x\n?1\"\n"};
+		rEval = Quiet[GitReadBlob[GitWriteBlob[repo, #], "HeldExpressions"]]& /@ {
+			"?;\"\n\\!\\(\\*Global`heldExoticInfoHit = 1\\)\n?;\"\n",
+			"?1\"\n\\!\\(\\*Global`heldExoticInfoHit = 2\\)\n?1\"\n"};
+		GitClose[repo];
+		{rLine, rEval, ValueQ[Global`heldExoticInfoHit]}
+	],
+	{{"linearsyntax", "linearsyntax"}, {$Failed, $Failed}, False},
+	TestID -> "held-expressions-refuses-exotic-information-forms-without-evaluation"
 ]
 
 
@@ -86,20 +112,20 @@ VerificationTest[
 			read["\"abc?\\\"def\" + \"a \\! b\""],
 			read["(* \\\" *) \"a \\! b\""]};
 		GitClose[repo];
-		result === {
-			{HoldComplete[1]},
-			{HoldComplete[1]},
-			{HoldComplete[1]},
-			{HoldComplete[1]},
-			{HoldComplete[f["What?", "a \! b", "\\!", "a\\\n", "b \! c"]]},
-			{HoldComplete[f[x_?NumericQ] := "\!\(x\)"]},
-			{HoldComplete[f[x_?NumericQ] := "\!\(x\)"]},
-			{HoldComplete[f[x_?NumericQ] := "\!\(x\)"]},
-			{HoldComplete["a \! b"]},
-			{HoldComplete["abc?\"def" + "a \! b"]},
-			{HoldComplete["a \! b"]}}
+		result
 	],
-	True,
+	{
+		{HoldComplete[1]},
+		{HoldComplete[1]},
+		{HoldComplete[1]},
+		{HoldComplete[1]},
+		{HoldComplete[f["What?", "a \! b", "\\!", "a\\\n", "b \! c"]]},
+		{HoldComplete[f[x_?NumericQ] := "\!\(x\)"]},
+		{HoldComplete[f[x_?NumericQ] := "\!\(x\)"]},
+		{HoldComplete[f[x_?NumericQ] := "\!\(x\)"]},
+		{HoldComplete["a \! b"]},
+		{HoldComplete["abc?\"def" + "a \! b"]},
+		{HoldComplete["a \! b"]}},
 	TestID -> "held-expressions-allows-linear-syntax-in-strings-and-comments"
 ]
 
@@ -109,17 +135,19 @@ VerificationTest[
 
 
 VerificationTest[
-	Module[{repo = GitInit[heldTestPath["linear-time-scan"]], body, sFast, sFallback, t1, r1, t2, r2},
+	Module[{repo = GitInit[heldTestPath["linear-time-scan"]], body, sFast, sFallback, fastMatched, fallbackBypassed, t1, r1, t2, r2},
 		body = "{" <> StringRiffle[ConstantArray["\"?(*\"", 40000], ","] <> ", \"\\!\\(x\\)\"}";
 		sFast = body;
 		(* Prepending a nested comment bypasses $linearSyntaxFastSafe and exercises $linearSyntaxScanToken directly. *)
 		sFallback = "(* (* *) *) " <> body;
+		fastMatched = TrueQ[StringMatchQ[sFast, GitLink`Private`$linearSyntaxFastSafe]];
+		fallbackBypassed = !TrueQ[StringMatchQ[sFallback, GitLink`Private`$linearSyntaxFastSafe]];
 		{t1, r1} = AbsoluteTiming[GitReadBlob[GitWriteBlob[repo, sFast], "HeldExpressions"]];
 		{t2, r2} = AbsoluteTiming[GitReadBlob[GitWriteBlob[repo, sFallback], "HeldExpressions"]];
 		GitClose[repo];
-		{MatchQ[r1, {HoldComplete[_List]}], MatchQ[r2, {HoldComplete[_List]}], t1 < 3, t2 < 3}
+		{fastMatched, fallbackBypassed, MatchQ[r1, {HoldComplete[_List]}], MatchQ[r2, {HoldComplete[_List]}], t1 < 3, t2 < 3}
 	],
-	{True, True, True, True},
+	{True, True, True, True, True, True},
 	TestID -> "held-expressions-linear-time-on-many-question-comments"
 ]
 

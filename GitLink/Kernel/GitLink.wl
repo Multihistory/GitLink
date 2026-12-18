@@ -1731,11 +1731,13 @@ with a \! outside of strings, or which could give a \! or a backslash in another
 already.
 
 When text contains \!, linearSyntaxOutsideStringsQ pre-scans it before ToExpression so \! outside strings and comments
-is refused before parsing (preventing placeholder symbol/context interning and bypasses via context names, MessageName,
-Slot, Get/Put/PutAppend, Information, or syntax errors). Because the lexer treats prefix ? before ", (*, or *) as raw
-Information syntax (not as a string or comment delimiter) even mid-line, the scanner conservatively refuses ? followed
-by ", an unclosed/long (* comment, or *) outside strings and comments when the text also contains \! — which includes
-rare PatternTest forms such as x_?"str".
+is refused before parsing (preventing bypasses via context names, MessageName, Slot, Get/Put/PutAppend, Information,
+or syntax errors, and avoiding placeholder symbol/context interning in those cases). Because the lexer treats prefix ? before a quote or comment delimiter as raw Information syntax (not as a string
+or comment delimiter) even mid-line, the scanner conservatively refuses ? followed by a quote, a closing comment
+delimiter, or a multi-line, >200-character, or string-followed (* ... *) comment outside strings and comments when
+the text also contains \! — which includes rare PatternTest forms such as x_?"str". Exotic prefix ? Information
+forms starting with other punctuation or digits (such as ?;" or ?1") are refused after parsing by the Information
+check below without evaluating any code.
 
 The parser joins the lines of a line continuation (a backslash at the end of a line, and the spaces and tabs at the
 start of the next one), also in the middle of an escape such as \:f7c1, so the text is checked with its line
@@ -1761,7 +1763,7 @@ $linearSyntaxFastSafe = RegularExpression[
 	"\"(?:[^\"\\\\]++|\\\\.)*+\"|\\(\\*(?:[^*(]++|\\((?!\\*|\\\\)|\\*(?!\\)|\\\\))*+\\*\\))*+\\z"];
 $linearSyntaxScanToken = RegularExpression[
 	"\\\\\\\\!|\\\\\\\\|\\\\\"|\\\\!|" <>
-	"\\?+(?:[ \\t]|" <> $lineContinuationRegex <> ")*(?:\"|\\((?:" <> $lineContinuationRegex <> ")*\\*(?![^\\r\\n]{0,200}\\*\\)(?:[^\"]|$))|\\*(?:" <> $lineContinuationRegex <> ")*\\))|" <>
+	"\\?+(?:[ \\t]|" <> $lineContinuationRegex <> ")*(?:\"|\\((?:" <> $lineContinuationRegex <> ")*\\*(?!(?>[^\\r\\n]{0,200}?\\*\\))[ \\t]*+(?:[^ \\t\"]|$))|\\*(?:" <> $lineContinuationRegex <> ")*\\))|" <>
 	"\\((?:" <> $lineContinuationRegex <> ")*\\*|\\*(?:" <> $lineContinuationRegex <> ")*\\)|\""];
 
 (* Returns True if text has \! outside strings and comments, or constructs that can desync quote/comment scanning. *)
@@ -1794,7 +1796,6 @@ linearSyntaxOutsideStringsQ[text_String] :=
 	];
 
 $linearSyntaxHasUpEvalSafeQ =
-	NameQ["System`Private`HasUpEvaluationsQ"] &&
 	MemberQ[Attributes[System`Private`HasUpEvaluationsQ], HoldAllComplete];
 
 SetAttributes[symbolHasPlaceholderQ, HoldAllComplete];
@@ -1802,7 +1803,12 @@ symbolHasPlaceholderQ[sym_Symbol] :=
 	Replace[
 		If[$linearSyntaxHasUpEvalSafeQ && !TrueQ[System`Private`HasUpEvaluationsQ[sym]],
 			{Context[Unevaluated[sym]], SymbolName[Unevaluated[sym]]},
-			Quiet[Replace[Block[{sym}, {Context[sym], SymbolName[sym]}],
+			Quiet[Replace[
+				Internal`InheritedBlock[{Context, SymbolName},
+					Unprotect[Context, SymbolName];
+					SetAttributes[{Context, SymbolName}, HoldAllComplete];
+					{Context[sym], SymbolName[sym]}
+				],
 				{p:{_String, _String} :> p, _ -> $Failed}]]],
 		{{ctx_String, name_String} :>
 			StringContainsQ[name, $linearSyntaxPlaceholder] || StringContainsQ[ctx, $linearSyntaxPlaceholder],
