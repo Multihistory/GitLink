@@ -64,25 +64,48 @@ Catch[Module[{
 ], "NotebookMerge3Conflict"]
 
 
-optionName[(Rule | RuleDelayed)[lhs_Symbol, _]] /; !MatchQ[HoldComplete[lhs], HoldComplete[_[___]]] :=
-	With[{ctx = Context[Unevaluated[lhs]], name = SymbolName[Unevaluated[lhs]]},
-		If[ctx === "System`", name, ctx <> name]
-	];
-optionName[(Rule | RuleDelayed)[lhs_String, _]] /; !MatchQ[HoldComplete[lhs], HoldComplete[_[___]]] := lhs;
-optionName[(Rule | RuleDelayed)[lhs_, _]] := HoldComplete[lhs];
+$hasUpEvaluationsSafeQ = MemberQ[Attributes[System`Private`HasUpEvaluationsQ], HoldAllComplete];
 
-combineOptionGroup["ScrollingOptions", rules:{Rule[_, {(_Rule | _RuleDelayed) ...}] ..}] /; Length[rules] > 1 :=
-	Replace[
-		DeleteDuplicatesBy[
-			List @@ Join @@ Replace[HoldComplete @@ rules, Rule[_, {sub___}] :> HoldComplete[sub], {1}],
-			optionName
-		],
-		{items___} :> Rule[ScrollingOptions, {items}]
+heldSymbolName[HoldComplete[s_Symbol]] /; $hasUpEvaluationsSafeQ && !System`Private`HasUpEvaluationsQ[s] :=
+	SymbolName[Unevaluated[s]];
+heldSymbolName[HoldComplete[s_Symbol]] :=
+	Internal`InheritedBlock[{SymbolName},
+		Unprotect[SymbolName];
+		SetAttributes[SymbolName, HoldAllComplete];
+		SymbolName[s]
+	];
+
+optionNameHeld[HoldComplete[(Rule | RuleDelayed)[lhs_Symbol, _]]] /; !MatchQ[HoldComplete[lhs], HoldComplete[_[___]]] :=
+	With[{pair = If[$hasUpEvaluationsSafeQ && !System`Private`HasUpEvaluationsQ[lhs],
+			{Context[Unevaluated[lhs]], SymbolName[Unevaluated[lhs]]},
+			Internal`InheritedBlock[{Context, SymbolName},
+				Unprotect[Context, SymbolName];
+				SetAttributes[{Context, SymbolName}, HoldAllComplete];
+				{Context[lhs], SymbolName[lhs]}
+			]]},
+		If[First[pair] === "System`", Last[pair], First[pair] <> Last[pair]]
+	];
+optionNameHeld[HoldComplete[(Rule | RuleDelayed)[lhs_String, _]]] /; !MatchQ[HoldComplete[lhs], HoldComplete[_[___]]] := lhs;
+optionNameHeld[HoldComplete[(Rule | RuleDelayed)[lhs_, _]]] := HoldComplete[lhs];
+
+SetAttributes[optionName, HoldAllComplete];
+optionName[r_] := optionNameHeld[HoldComplete[r]];
+
+combineOptionGroup[name:("ScrollingOptions" | "PrintingOptions"), rules:{Rule[_, {(_Rule | _RuleDelayed) ...}] ..}] /; Length[rules] > 1 :=
+	With[{head = If[name === "ScrollingOptions", ScrollingOptions, PrintingOptions]},
+		Replace[
+			Join[HoldComplete[], Sequence @@ DeleteDuplicatesBy[
+				List @@ Map[HoldComplete, Join @@ Replace[HoldComplete @@ rules, Rule[_, {sub___}] :> HoldComplete[sub], {1}]],
+				optionNameHeld
+			]],
+			HoldComplete[items___] :> Rule[head, {items}]
+		]
 	];
 combineOptionGroup[_, rules_List] := First[rules];
 
-(* Keep only the first effective rule for each option name, matching Front End / OptionValue semantics,
-   while combining duplicate ScrollingOptions sub-option lists (keeping the first rule per sub-option). *)
+(* Keep only the first effective rule for duplicate notebook options, while combining duplicate
+   ScrollingOptions and PrintingOptions sub-option lists (keeping the first rule per sub-option, without
+   evaluating sub-option rules). *)
 deduplicateOpts[opts_List] :=
 	KeyValueMap[combineOptionGroup, GroupBy[Flatten[opts], optionName]];
 
@@ -132,11 +155,11 @@ purgeHeldArgs[HoldComplete[args__], cacheQ_] :=
 (* Fast short-circuit: skip subtrees (such as large graphics coordinate lists) containing neither target option. *)
 purgeBoxHeld[expr_HoldComplete, _] /; FreeQ[expr, ImageSizeCache | ExpressionUUID] := expr;
 
-(* Recurse into immediate Rule RHSs (e.g. PaneSelectorBox/TogglerBox/TabViewBox cases and box/Cell option values);
-   never enter RuleDelayed, Function, HoldComplete, or Dynamic's held first argument. *)
+(* Recurse into both sides of immediate Rules (e.g. TabViewBox tab labels, PaneSelectorBox/TogglerBox cases,
+   and box/Cell option values); never enter RuleDelayed, Function, HoldComplete, or Dynamic's held first argument. *)
 purgeBoxHeld[HoldComplete[Rule[lhs_, rhs_]], cacheQ_] :=
-	Replace[purgeBoxHeld[HoldComplete[rhs], cacheQ],
-		HoldComplete[r_] :> HoldComplete[Rule[lhs, r]]];
+	Replace[{purgeBoxHeld[HoldComplete[lhs], cacheQ], purgeBoxHeld[HoldComplete[rhs], cacheQ]},
+		{HoldComplete[l_], HoldComplete[r_]} :> HoldComplete[Rule[l, r]]];
 
 purgeBoxHeld[HoldComplete[Dynamic[expr_, mid___, opts:((_Rule | _RuleDelayed)..)]], cacheQ_] :=
 	Replace[stripBoxOpts[HoldComplete[opts], cacheQ],
@@ -146,6 +169,11 @@ purgeBoxHeld[HoldComplete[Dynamic[expr_, mid___, opts:((_Rule | _RuleDelayed)..)
 purgeBoxHeld[HoldComplete[a_Association], cacheQ_] /; AssociationQ[Unevaluated[a]] :=
 	Replace[purgeBoxHeld[HoldComplete @@ {Normal[a]}, cacheQ],
 		HoldComplete[rules_List] :> HoldComplete @@ {Association[rules]}];
+
+(* Non-atomic Association expressions (e.g. inside held Rule values or HoldAll boxes parsed by inertNotebook). *)
+purgeBoxHeld[HoldComplete[a:Association[elems___]], cacheQ_] /; !AssociationQ[Unevaluated[a]] :=
+	Replace[purgeHeldArgs[HoldComplete[elems], cacheQ],
+		HoldComplete[e___] :> HoldComplete[Association[e]]];
 
 purgeBoxHeld[expr:HoldComplete[_RuleDelayed | _Dynamic | _Function | _HoldComplete], _] := expr;
 
@@ -177,10 +205,15 @@ purgeBoxHeld[HoldComplete[(h:(TagBox | TemplateBox))[arg1_, tag_, mid___, opts:(
 (* Prevent malformed invocations of the above boxes from falling through to the generic *Box rule. *)
 purgeBoxHeld[expr:HoldComplete[(_DynamicBox | _TableViewBox | _DynamicModuleBox | _DynamicWrapperBox | _InterpretationBox | _TagBox | _TemplateBox)], _] := expr;
 
-(* Structural containers: recurse into elements without deleting rules. *)
+(* Structural containers and arithmetic wrappers (e.g. 2 Dynamic[..., ImageSizeCache -> ...]):
+   recurse into elements without deleting rules. *)
 purgeBoxHeld[HoldComplete[List[elems___]], cacheQ_] :=
 	Replace[purgeHeldArgs[HoldComplete[elems], cacheQ],
 		HoldComplete[e___] :> HoldComplete[{e}]];
+
+purgeBoxHeld[HoldComplete[(h:(Times | Plus))[elems___]], cacheQ_] :=
+	Replace[purgeHeldArgs[HoldComplete[elems], cacheQ],
+		HoldComplete[e___] :> HoldComplete[h[e]]];
 
 purgeBoxHeld[HoldComplete[(h:(BoxData | TextData))[arg_]], cacheQ_] :=
 	Replace[purgeBoxHeld[HoldComplete[arg], cacheQ],
@@ -193,7 +226,7 @@ purgeBoxHeld[HoldComplete[CellGroupData[cells_List, state_]], cacheQ_] :=
 (* Generic *Box heads: recurse into non-option args and strip ImageSizeCache only from trailing options. *)
 purgeBoxHeld[HoldComplete[h_Symbol[arg1_, mid___, opts:((_Rule | _RuleDelayed)...)]], cacheQ_] /;
 		!MatchQ[HoldComplete[h], HoldComplete[_[___]]] &&
-		StringEndsQ[SymbolName[Unevaluated[h]], "Box"] :=
+		StringEndsQ[heldSymbolName[HoldComplete[h]], "Box"] :=
 	Replace[{purgeHeldArgs[HoldComplete[arg1, mid], cacheQ], stripBoxOpts[HoldComplete[opts], cacheQ]},
 		{HoldComplete[a___], HoldComplete[o___]} :> HoldComplete[h[a, o]]];
 

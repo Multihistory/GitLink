@@ -98,16 +98,19 @@ VerificationTest[
 
 
 (* ::Text:: *)
-(*Duplicate ScrollingOptions sub-option lists are combined (keeping the first setting per sub-option, as the Front End does), while duplicate NotebookEventActions and TaggingRules keep only the first rule.*)
+(*Duplicate ScrollingOptions and PrintingOptions sub-option lists are combined (keeping the first setting per sub-option, without evaluating sub-option rules or firing UpValues), while duplicate NotebookEventActions and TaggingRules keep only the first rule.*)
 
 
 VerificationTest[
-	Module[{res, cap},
-		ClearAll[Global`nm3ScrollHit];
+	Module[{res, cap, resSub, capSub, resConflict, hitSub, resEmpty, capEmpty, nbStr, nbA, nbL, nbR, nbC1, nbC2, nbC3},
+		ClearAll["Global`nm3ScrollHit", "Global`nm3ScrollSubHit", "Global`nm3ScrollUpSym"];
+		Global`nm3ScrollUpSym /: _[___, Global`nm3ScrollUpSym, ___] := (Global`nm3ScrollSubHit = 99; "BAD");
 		{res, cap} = runMerge3[
 			Notebook[{Cell["a", "Text"], Cell["b", "Text"]},
 				ScrollingOptions -> {"VerticalScrollRange" -> Fit},
 				ScrollingOptions -> {"HorizontalScrollRange" -> 500, "VerticalScrollRange" -> 100},
+				PrintingOptions -> {"FacingPages" -> True},
+				PrintingOptions -> {"FirstPageFace" -> Left, "FacingPages" -> False},
 				NotebookEventActions -> {},
 				NotebookEventActions -> {"WindowClose" :> (Global`nm3ScrollHit = 1)},
 				TaggingRules -> {"k" -> 1},
@@ -115,6 +118,8 @@ VerificationTest[
 			Notebook[{Cell["ours", "Text"], Cell["b", "Text"]},
 				ScrollingOptions -> {"VerticalScrollRange" -> Fit},
 				ScrollingOptions -> {"HorizontalScrollRange" -> 500, "VerticalScrollRange" -> 100},
+				PrintingOptions -> {"FacingPages" -> True},
+				PrintingOptions -> {"FirstPageFace" -> Left, "FacingPages" -> False},
 				NotebookEventActions -> {},
 				NotebookEventActions -> {"WindowClose" :> (Global`nm3ScrollHit = 2)},
 				TaggingRules -> {"k" -> 1},
@@ -122,22 +127,62 @@ VerificationTest[
 			Notebook[{Cell["a", "Text"], Cell["theirs", "Text"]},
 				ScrollingOptions -> {"VerticalScrollRange" -> Fit},
 				ScrollingOptions -> {"HorizontalScrollRange" -> 500, "VerticalScrollRange" -> 100},
+				PrintingOptions -> {"FacingPages" -> True},
+				PrintingOptions -> {"FirstPageFace" -> Left, "FacingPages" -> False},
 				NotebookEventActions -> {},
 				NotebookEventActions -> {"WindowClose" :> (Global`nm3ScrollHit = 3)},
 				TaggingRules -> {"k" -> 1},
 				TaggingRules -> {"k2" -> 2}]
 		];
+		(* Regression: combining duplicate ScrollingOptions/PrintingOptions parsed via inertNotebook must not evaluate sub-option rules or fire UpValues. *)
+		nbStr[c1_, c2_] :=
+			"Notebook[{Cell[\"" <> c1 <> "\", \"Text\"], Cell[\"" <> c2 <> "\", \"Text\"]}, " <>
+			"ScrollingOptions -> {\"VerticalScrollRange\" -> Fit}, " <>
+			"ScrollingOptions -> {(Global`nm3ScrollSubHit = 1) -> 2, (Global`nm3ScrollSubHit = 2) :> 3, Global`nm3ScrollUpSym -> 4}, " <>
+			"PrintingOptions -> {\"FacingPages\" -> True}, " <>
+			"PrintingOptions -> {(Global`nm3ScrollSubHit = 3) -> 4}]";
+		{resSub, capSub, resConflict} = GitLink`Private`StandardNotebookBlock[
+			nbA = GitLink`Private`inertNotebook[nbStr["a", "b"]];
+			nbL = GitLink`Private`inertNotebook[nbStr["ours", "b"]];
+			nbR = GitLink`Private`inertNotebook[nbStr["a", "theirs"]];
+			nbC1 = GitLink`Private`inertNotebook["Notebook[{Cell[\"a\", \"Text\"]}, Background -> 1, WindowTitle -> \"c\"]"];
+			nbC2 = GitLink`Private`inertNotebook["Notebook[{Cell[\"a\", \"Text\"]}, Background -> 1, ScrollingOptions -> {(Global`nm3ScrollSubHit = 4) -> 1}, WindowTitle -> \"c\"]"];
+			nbC3 = GitLink`Private`inertNotebook["Notebook[{Cell[\"a\", \"Text\"]}, Background -> 1, ScrollingOptions -> {(Global`nm3ScrollSubHit = 5) -> 2}]"];
+			Module[{c1 = None, r1, r2},
+				Block[{UsingFrontEnd = Identity,
+						MathLink`CallFrontEnd = Function[expr,
+							Replace[expr, FrontEnd`NotebookToString[nb_, groups_] :> (c1 = HoldComplete[nb, groups]; "MERGED")]]},
+					r1 = NotebookMerge3`NotebookMerge3[nbA, nbL, nbR];
+					r2 = NotebookMerge3`NotebookMerge3[nbC1, nbC2, nbC3];
+				];
+				{r1, c1, r2}
+			]
+		];
+		{resEmpty, capEmpty} = runMerge3[
+			Notebook[{Cell["a", "Text"]}, ScrollingOptions -> {}, ScrollingOptions -> {}],
+			Notebook[{Cell["a", "Text"]}, ScrollingOptions -> {}, ScrollingOptions -> {}],
+			Notebook[{Cell["a", "Text"]}, ScrollingOptions -> {}, ScrollingOptions -> {}]
+		];
+		hitSub = ValueQ[Global`nm3ScrollSubHit];
+		ClearAll["Global`nm3ScrollUpSym"];
 		{res,
 			cap === HoldComplete[
 				Notebook[{Cell["ours", "Text"], Cell["theirs", "Text"]},
 					NotebookEventActions -> {},
+					PrintingOptions -> {"FacingPages" -> True, "FirstPageFace" -> Left},
 					ScrollingOptions -> {"VerticalScrollRange" -> Fit, "HorizontalScrollRange" -> 500},
 					TaggingRules -> {"k" -> 1}],
 				{}],
-			ValueQ[Global`nm3ScrollHit]}
+			ValueQ[Global`nm3ScrollHit],
+			resSub,
+			MatchQ[capSub, HoldComplete[_Notebook, {}]],
+			resConflict,
+			hitSub,
+			resEmpty,
+			capEmpty === HoldComplete[Notebook[{Cell["a", "Text"]}, ScrollingOptions -> {}], {}]}
 	],
-	{"MERGED", True, False},
-	TestID -> "notebook-merge3-combines-scrolling-options-and-keeps-first-for-others"
+	{"MERGED", True, False, "MERGED", True, $Failed, False, "MERGED", True},
+	TestID -> "notebook-merge3-combines-scrolling-and-printing-options-without-evaluation"
 ]
 
 
@@ -226,8 +271,9 @@ VerificationTest[
 
 
 VerificationTest[
-	Module[{cleaned},
-		ClearAll[Global`nm3PurgeBoxHit];
+	Module[{cleaned, hit},
+		ClearAll["Global`nm3PurgeBoxHit", "Global`nm3WildBox"];
+		Global`nm3WildBox /: _[___, Global`nm3WildBox, ___] := (Global`nm3PurgeBoxHit = 99; "BAD");
 		cleaned = GitLink`Private`StandardNotebookBlock[
 			NotebookMerge3`Private`purgeBoxes[{
 				Cell[TextData[{"hi ", Cell[BoxData[RowBox[{"x"}]], ExpressionUUID -> "inline-u", ImageSizeCache -> {1, 2}]}],
@@ -254,13 +300,15 @@ VerificationTest[
 					ImageSizeCache -> {35, 36}]], "Output"],
 				Cell[BoxData[Function[ImageSizeCache -> {37, 38}]], "Output"],
 				Cell[BoxData[HoldComplete[ImageSizeCache -> {39, 40}]], "Output"],
-				Cell[BoxData[ActionMenuBox["m", {"a" :> (ImageSizeCache -> {41, 42})},
+				Cell[BoxData[ActionMenuBox["m", {"a" :> {GraphicsBox[{}, ImageSizeCache -> {41, 42}]}},
 					ImageSizeCache -> {43, 44}]], "Output"],
 				Cell["c", "Text", CellDynamicExpression :> (ImageSizeCache -> {45, 46}; ExpressionUUID -> "keep")],
 				Cell[BoxData[DynamicModuleBox[{GridBox[{{Cell["x", ExpressionUUID -> "u"]}}]}]], "Output"],
 				Cell[BoxData[TemplateBox[<|"box" -> DynamicBox["x", ImageSizeCache -> {47, 48}],
-					"code" :> (Global`nm3PurgeBoxHit = 7; ImageSizeCache -> {49, 50})|>, "Tag"]], "Output"],
-				Cell[BoxData[Dynamic[Global`nm3PurgeBoxHit = 8, ImageSizeCache -> {51, 52}]], "Output"]
+					"code" :> {Global`nm3PurgeBoxHit = 7, Cell["x", ExpressionUUID -> "keep-u"], GraphicsBox[{}, ImageSizeCache -> {49, 50}]}|>, "Tag"]], "Output"],
+				Cell[BoxData[GraphicsBox[{}, ImageSize -> Dynamic[{Global`nm3PurgeBoxHit = 8, GraphicsBox[{}, ImageSizeCache -> {51, 52}]}, ImageSizeCache -> {53, 54}]]], "Output"],
+				Cell[BoxData[DynamicModuleBox[{}, Symbol["xBox"][RowBox[{"a"}], ImageSizeCache -> 1]]], "Output"],
+				Cell[BoxData[DynamicModuleBox[{}, Global`nm3WildBox[RowBox[{"a"}], ImageSizeCache -> 1]]], "Output"]
 			}] === {
 				Cell[TextData[{"hi ", Cell[BoxData[RowBox[{"x"}]]]}], "Text"],
 				Cell[StyleData["Section"], ImageSizeCache -> {5, 6}],
@@ -282,15 +330,19 @@ VerificationTest[
 					Hold[ImageSizeCache -> {33, 34}, Global`nm3PurgeBoxHit = 6]]], "Output"],
 				Cell[BoxData[Function[ImageSizeCache -> {37, 38}]], "Output"],
 				Cell[BoxData[HoldComplete[ImageSizeCache -> {39, 40}]], "Output"],
-				Cell[BoxData[ActionMenuBox["m", {"a" :> (ImageSizeCache -> {41, 42})}]], "Output"],
+				Cell[BoxData[ActionMenuBox["m", {"a" :> {GraphicsBox[{}, ImageSizeCache -> {41, 42}]}}]], "Output"],
 				Cell["c", "Text", CellDynamicExpression :> (ImageSizeCache -> {45, 46}; ExpressionUUID -> "keep")],
 				Cell[BoxData[DynamicModuleBox[{GridBox[{{Cell["x", ExpressionUUID -> "u"]}}]}]], "Output"],
 				Cell[BoxData[TemplateBox[<|"box" -> DynamicBox["x"],
-					"code" :> (Global`nm3PurgeBoxHit = 7; ImageSizeCache -> {49, 50})|>, "Tag"]], "Output"],
-				Cell[BoxData[Dynamic[Global`nm3PurgeBoxHit = 8]], "Output"]
+					"code" :> {Global`nm3PurgeBoxHit = 7, Cell["x", ExpressionUUID -> "keep-u"], GraphicsBox[{}, ImageSizeCache -> {49, 50}]}|>, "Tag"]], "Output"],
+				Cell[BoxData[GraphicsBox[{}, ImageSize -> Dynamic[{Global`nm3PurgeBoxHit = 8, GraphicsBox[{}, ImageSizeCache -> {51, 52}]}]]], "Output"],
+				Cell[BoxData[DynamicModuleBox[{}, Symbol["xBox"][RowBox[{"a"}], ImageSizeCache -> 1]]], "Output"],
+				Cell[BoxData[DynamicModuleBox[{}, Global`nm3WildBox[RowBox[{"a"}]]]], "Output"]
 			}
 		];
-		{cleaned, ValueQ[Global`nm3PurgeBoxHit]}
+		hit = ValueQ[Global`nm3PurgeBoxHit];
+		ClearAll["Global`nm3WildBox"];
+		{cleaned, hit}
 	],
 	{True, False},
 	TestID -> "notebook-merge3-scoped-purge-boxes"
@@ -298,11 +350,26 @@ VerificationTest[
 
 
 (* ::Text:: *)
-(*Machine-dependent ImageSizeCache inside summary-box PaneSelectorBox openers (e.g. SparseArray), TabViewBox rules, Dynamic trailing options, and TemplateBox associations, as well as ExpressionUUID on inline cells inside CellFrameLabels and TaggingRules, are still stripped so differing caches/UUIDs do not cause spurious merge conflicts.*)
+(*Machine-dependent ImageSizeCache inside summary-box PaneSelectorBox openers (e.g. SparseArray), TabViewBox tab labels and bodies, Dynamic trailing options (including inside Times/Plus), and both atomic and inertNotebook-parsed non-atomic Associations, as well as ExpressionUUID on inline cells inside CellFrameLabels and TaggingRules, are still stripped so differing caches/UUIDs do not cause spurious merge conflicts.*)
 
 
 VerificationTest[
-	Module[{sa, mkSaNb, rSa, rTab, rDynOpt, rAssoc, rFrameLbl, rTagGrid},
+	Module[{sa, mkSaNb, rSa, rTab, rTabLabel, rDynOpt, rDynTimes, rDynPlus, rAssoc, rNonAtomic, capNonAtomic, rFrameLbl, rTagGrid, rTagAssoc, parseAndMerge},
+		ClearAll[Global`nm3NonAtomicHit];
+		parseAndMerge[sA_, sL_, sR_] :=
+			GitLink`Private`StandardNotebookBlock[
+				Module[{nbA, nbL, nbR, cap = None, res},
+					nbA = GitLink`Private`inertNotebook[sA];
+					nbL = GitLink`Private`inertNotebook[sL];
+					nbR = GitLink`Private`inertNotebook[sR];
+					Block[{UsingFrontEnd = Identity,
+							MathLink`CallFrontEnd = Function[expr,
+								Replace[expr, FrontEnd`NotebookToString[nb_, groups_] :> (cap = HoldComplete[nb, groups]; "MERGED")]]},
+						res = NotebookMerge3`NotebookMerge3[nbA, nbL, nbR];
+					];
+					{res, cap}
+				]
+			];
 		sa = ToBoxes[SparseArray[{1 -> 1}, 10]];
 		mkSaNb[first_, cache_, last_] :=
 			Notebook[{
@@ -319,15 +386,36 @@ VerificationTest[
 			Notebook[{Cell["ours", "Text"], Cell[BoxData[TabViewBox[{1 -> DynamicBox["x", ImageSizeCache -> {11., {0., 11.}}]}]], "Output"], Cell["b", "Text"]}],
 			Notebook[{Cell["a", "Text"], Cell[BoxData[TabViewBox[{1 -> DynamicBox["x", ImageSizeCache -> {12., {0., 12.}}]}]], "Output"], Cell["theirs", "Text"]}]
 		];
+		rTabLabel = First @ runMerge3[
+			Notebook[{Cell["a", "Text"], Cell[BoxData[TabViewBox[{DynamicBox["lbl", ImageSizeCache -> {10., {0., 10.}}] -> "body"}]], "Output"], Cell["b", "Text"]}],
+			Notebook[{Cell["ours", "Text"], Cell[BoxData[TabViewBox[{DynamicBox["lbl", ImageSizeCache -> {11., {0., 11.}}] -> "body"}]], "Output"], Cell["b", "Text"]}],
+			Notebook[{Cell["a", "Text"], Cell[BoxData[TabViewBox[{DynamicBox["lbl", ImageSizeCache -> {12., {0., 12.}}] -> "body"}]], "Output"], Cell["theirs", "Text"]}]
+		];
 		rDynOpt = First @ runMerge3[
 			Notebook[{Cell["a", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> Dynamic[100, ImageSizeCache -> {10., {0., 10.}}]]], "Output"], Cell["b", "Text"]}],
 			Notebook[{Cell["ours", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> Dynamic[100, ImageSizeCache -> {11., {0., 11.}}]]], "Output"], Cell["b", "Text"]}],
 			Notebook[{Cell["a", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> Dynamic[100, ImageSizeCache -> {12., {0., 12.}}]]], "Output"], Cell["theirs", "Text"]}]
 		];
+		rDynTimes = First @ runMerge3[
+			Notebook[{Cell["a", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> {{2 Dynamic[100, ImageSizeCache -> {10., {0., 10.}}]}, Automatic}]], "Output"], Cell["b", "Text"]}],
+			Notebook[{Cell["ours", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> {{2 Dynamic[100, ImageSizeCache -> {11., {0., 11.}}]}, Automatic}]], "Output"], Cell["b", "Text"]}],
+			Notebook[{Cell["a", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> {{2 Dynamic[100, ImageSizeCache -> {12., {0., 12.}}]}, Automatic}]], "Output"], Cell["theirs", "Text"]}]
+		];
+		rDynPlus = First @ runMerge3[
+			Notebook[{Cell["a", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> {1 + Dynamic[100, ImageSizeCache -> {10., {0., 10.}}]}]], "Output"], Cell["b", "Text"]}],
+			Notebook[{Cell["ours", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> {1 + Dynamic[100, ImageSizeCache -> {11., {0., 11.}}]}]], "Output"], Cell["b", "Text"]}],
+			Notebook[{Cell["a", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> {1 + Dynamic[100, ImageSizeCache -> {12., {0., 12.}}]}]], "Output"], Cell["theirs", "Text"]}]
+		];
 		rAssoc = First @ runMerge3[
 			Notebook[{Cell["a", "Text"], Cell[BoxData[TemplateBox[<|"b" -> DynamicBox["x", ImageSizeCache -> {10., {0., 10.}}]|>, "T"]], "Output"], Cell["b", "Text"]}],
 			Notebook[{Cell["ours", "Text"], Cell[BoxData[TemplateBox[<|"b" -> DynamicBox["x", ImageSizeCache -> {11., {0., 11.}}]|>, "T"]], "Output"], Cell["b", "Text"]}],
 			Notebook[{Cell["a", "Text"], Cell[BoxData[TemplateBox[<|"b" -> DynamicBox["x", ImageSizeCache -> {12., {0., 12.}}]|>, "T"]], "Output"], Cell["theirs", "Text"]}]
+		];
+		(* Parsed via inertNotebook so Associations inside HoldAll boxes and Rule RHSs stay non-atomic. *)
+		{rNonAtomic, capNonAtomic} = parseAndMerge[
+			"Notebook[{Cell[\"a\", \"Text\"], Cell[BoxData[DynamicModuleBox[{}, TemplateBox[<|\"b\" -> DynamicBox[\"x\", ImageSizeCache -> {10., {0., 10.}}], \"k\" :> GraphicsBox[{}, ImageSizeCache -> {9., {0., 9.}}], (Global`nm3NonAtomicHit = 1) -> 2|>, \"T\"]]], \"Output\"], Cell[\"b\", \"Text\"]}]",
+			"Notebook[{Cell[\"ours\", \"Text\"], Cell[BoxData[DynamicModuleBox[{}, TemplateBox[<|\"b\" -> DynamicBox[\"x\", ImageSizeCache -> {11., {0., 11.}}], \"k\" :> GraphicsBox[{}, ImageSizeCache -> {9., {0., 9.}}], (Global`nm3NonAtomicHit = 1) -> 2|>, \"T\"]]], \"Output\"], Cell[\"b\", \"Text\"]}]",
+			"Notebook[{Cell[\"a\", \"Text\"], Cell[BoxData[DynamicModuleBox[{}, TemplateBox[<|\"b\" -> DynamicBox[\"x\", ImageSizeCache -> {12., {0., 12.}}], \"k\" :> GraphicsBox[{}, ImageSizeCache -> {9., {0., 9.}}], (Global`nm3NonAtomicHit = 1) -> 2|>, \"T\"]]], \"Output\"], Cell[\"theirs\", \"Text\"]}]"
 		];
 		rFrameLbl = First @ runMerge3[
 			Notebook[{Cell["a", "Text"], Cell["m", "Text", CellFrameLabels -> {{Cell["lbl", ExpressionUUID -> "u0"], None}, {None, None}}], Cell["b", "Text"]}],
@@ -339,25 +427,40 @@ VerificationTest[
 			Notebook[{Cell["ours", "Text"], Cell["m", "Text", TaggingRules -> {"SeeAlsoGrid" -> GridBox[{{Cell["x", ExpressionUUID -> "u1"]}}]}], Cell["b", "Text"]}],
 			Notebook[{Cell["a", "Text"], Cell["m", "Text", TaggingRules -> {"SeeAlsoGrid" -> GridBox[{{Cell["x", ExpressionUUID -> "u2"]}}]}], Cell["theirs", "Text"]}]
 		];
-		{rSa, rTab, rDynOpt, rAssoc, rFrameLbl, rTagGrid}
+		rTagAssoc = First @ parseAndMerge[
+			"Notebook[{Cell[\"a\", \"Text\"], Cell[\"m\", \"Text\", TaggingRules -> <|\"SeeAlsoGrid\" -> GridBox[{{Cell[\"x\", ExpressionUUID -> \"u0\"]}}]|>], Cell[\"b\", \"Text\"]}]",
+			"Notebook[{Cell[\"ours\", \"Text\"], Cell[\"m\", \"Text\", TaggingRules -> <|\"SeeAlsoGrid\" -> GridBox[{{Cell[\"x\", ExpressionUUID -> \"u1\"]}}]|>], Cell[\"b\", \"Text\"]}]",
+			"Notebook[{Cell[\"a\", \"Text\"], Cell[\"m\", \"Text\", TaggingRules -> <|\"SeeAlsoGrid\" -> GridBox[{{Cell[\"x\", ExpressionUUID -> \"u2\"]}}]|>], Cell[\"theirs\", \"Text\"]}]"
+		];
+		{rSa, rTab, rTabLabel, rDynOpt, rDynTimes, rDynPlus, rAssoc, rNonAtomic,
+			!FreeQ[capNonAtomic, ImageSizeCache -> {9., {0., 9.}}], ValueQ[Global`nm3NonAtomicHit],
+			rFrameLbl, rTagGrid, rTagAssoc}
 	],
-	{"MERGED", "MERGED", "MERGED", "MERGED", "MERGED", "MERGED"},
+	{"MERGED", "MERGED", "MERGED", "MERGED", "MERGED", "MERGED", "MERGED", "MERGED", True, False, "MERGED", "MERGED", "MERGED"},
 	TestID -> "notebook-merge3-strips-cache-and-uuid-in-box-and-cell-data"
 ]
 
 
 (* ::Text:: *)
-(*purgeBoxes short-circuits subtrees that contain neither ImageSizeCache nor ExpressionUUID, keeping large vector graphics fast.*)
+(*purgeBoxes short-circuits subtrees that contain neither ImageSizeCache nor ExpressionUUID, avoiding per-coordinate traversal of large vector graphics.*)
 
 
 VerificationTest[
-	Module[{pts = Developer`FromPackedArray[RandomReal[1, {50000, 2}]], cell, time, res},
-		cell = Cell[BoxData[GraphicsBox[{LineBox[pts]}, ImageSizeCache -> {100., {50., 50.}}]], "Output"];
-		{time, res} = AbsoluteTiming[GitLink`Private`StandardNotebookBlock[
-			NotebookMerge3`Private`purgeBoxes[{cell}]]];
-		{FreeQ[res, ImageSizeCache], time < 2}
+	Module[{cell, calls = 0, counted = False, res},
+		cell = With[{pts = Developer`FromPackedArray[RandomReal[1, {500000, 2}]]},
+			Cell[BoxData[GraphicsBox[{LineBox[pts]}, ImageSizeCache -> {100., {50., 50.}}]], "Output"]
+		];
+		res = GitLink`Private`StandardNotebookBlock[
+			Internal`InheritedBlock[{NotebookMerge3`Private`purgeBoxHeld},
+				PrependTo[DownValues[NotebookMerge3`Private`purgeBoxHeld],
+					HoldPattern[NotebookMerge3`Private`purgeBoxHeld[args___]] /; !TrueQ[counted] :>
+						Block[{counted = True}, calls++; NotebookMerge3`Private`purgeBoxHeld[args]]];
+				NotebookMerge3`Private`purgeBoxes[{cell}]
+			]
+		];
+		{ByteCount[cell] > 10^6, FreeQ[res, ImageSizeCache], calls < 50}
 	],
-	{True, True},
+	{True, True, True},
 	TestID -> "notebook-merge3-purge-boxes-fast-on-large-graphics"
 ]
 
