@@ -19,8 +19,10 @@
 #include "Message.h"
 #include "MLHelper.h"
 
-// The name of the message GitResetRepo::unmerged
+// The names of messages that only GitResetRepo has: GitResetRepo::unmerged and GitResetRepo::sparse. (It also has its
+// own noindex and cantwriteindex messages, which unlike General's show the detail that it gives them.)
 static const char* UnmergedMessage = "unmerged";
+static const char* SparseMessage = "sparse";
 
 namespace
 {
@@ -154,6 +156,24 @@ namespace
 		git_error_clear();
 	}
 
+	/// Whether the working tree is a sparse checkout, or has files which git is told to leave alone: core.sparseCheckout
+	/// is true, or an index entry has the skip-worktree bit (as those outside of a sparse checkout have). libgit2
+	/// doesn't support sparse checkouts: its git_index_read_tree drops the skip-worktree bits, which git reset keeps
+	/// (builtin/reset.c, update_index_from_diff), so that the files outside of the sparse checkout would look deleted,
+	/// and its checkout writes those files.
+	bool sparseCheckout(git_repository* repo, git_index* index)
+	{
+		git_config* config = NULL;
+		int sparse = 0;
+		if (git_repository_config(&config, repo) == 0 && git_config_get_bool(&sparse, config, "core.sparseCheckout") != 0)
+			sparse = 0;
+		git_config_free(config);
+		git_error_clear();
+		for (size_t i = 0; !sparse && i < git_index_entrycount(index); i++)
+			sparse = (git_index_get_byindex(index, i)->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0;
+		return sparse != 0;
+	}
+
 	/// The tree of the commit, or of none (an unborn HEAD) the empty tree. Returns 0, or a libgit2 error.
 	int targetTree(git_repository* repo, GitLinkCommit* commit, git_tree** tree)
 	{
@@ -234,6 +254,13 @@ EXTERN_C DLLEXPORT int GitResetRepo(WolframLibraryData libData, MLINK lnk)
 	else if (mode == ResetSoft && (GitLinkRepository::pathExists(std::string(git_repository_path(lgRepo)) + "MERGE_HEAD") ||
 			(index != NULL && git_index_has_conflicts(index))))
 		err = UnmergedMessage;
+	// git reset keeps a sparse checkout, which libgit2 can't (see sparseCheckout), so refuse to change the index or the
+	// working tree of one. A soft reset changes neither.
+	else if (mode != ResetSoft && sparseCheckout(lgRepo, index))
+	{
+		err = SparseMessage;
+		errParam = modeArg.str();
+	}
 	else if (mode != ResetSoft && targetTree(lgRepo, unborn ? NULL : &target, &tree) != 0)
 	{
 		err = Message::GitOperationFailed;

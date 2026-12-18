@@ -46,6 +46,39 @@ rrStatus[] := DeleteCases[GitStatus[$Repo], {}];
 rrState[] := GitProperties[$Repo, "State"];
 rrGitFilesExist[names_List] := FileExistsQ[rrGitFile[#]]& /@ names;
 
+(* The messages that evaluating expr gives, as {tag, text}, with the text as it is shown: that of the function's own
+   message, or else of General's *)
+SetAttributes[rrMessageTexts, HoldFirst];
+rrMessageTexts[expr_] :=
+	Module[{messages = {}},
+		Internal`HandlerBlock[{"Message", AppendTo[messages, #]&}, expr];
+		Cases[messages, Hold[Message[MessageName[symbol_Symbol, tag_String], args___], True] :>
+			{tag, ToString[StringForm[Replace[MessageName[symbol, tag], _MessageName :> MessageName[General, tag]], args]]}]
+	];
+
+(* Sets the skip-worktree bit of the index entries of the files, as git update-index --skip-worktree (or a sparse
+   checkout) does: rewrites the index, of version 2 as libgit2 writes it, as version 3, whose entries can have that bit.
+   The checksum at its end is left as zeros, as git writes it with index.skipHash, and libgit2 reads it. *)
+rrSetSkipWorktree[paths_List] :=
+	Module[{bytes = BinaryReadList[rrGitFile["index"]], position = 13, entries = {}, flags, length, stream},
+		If[bytes[[1 ;; 8]] =!= Join[ToCharacterCode["DIRC"], {0, 0, 0, 2}], Return[$Failed]];
+		Do[
+			flags = FromDigits[bytes[[position + 60 ;; position + 61]], 256];
+			length = BitAnd[flags, 16^^FFF];
+			AppendTo[entries,
+				If[MemberQ[paths, FromCharacterCode[bytes[[position + 62 ;; position + 61 + length]], "UTF-8"]],
+					(* the extended flag, then the extended flags with skip-worktree, the path, and 1 to 8 NULs *)
+					Join[bytes[[position ;; position + 59]], IntegerDigits[BitOr[flags, 16^^4000], 256, 2], {16^^40, 0},
+						bytes[[position + 62 ;; position + 61 + length]], ConstantArray[0, 8 - Mod[64 + length, 8]]],
+					bytes[[position ;; position + BitAnd[62 + length + 8, -8] - 1]]]];
+			position += BitAnd[62 + length + 8, -8],
+			{FromDigits[bytes[[9 ;; 12]], 256]}];
+		stream = OpenWrite[rrGitFile["index"], BinaryFormat -> True];
+		BinaryWrite[stream, Join[ToCharacterCode["DIRC"], {0, 0, 0, 3}, bytes[[9 ;; 12]], Flatten[entries],
+			bytes[[position ;; -21]], ConstantArray[0, 20]]];
+		Close[stream];
+	];
+
 (* The entries of the reflog of a ref in a git directory, as {old SHA, new SHA, message} *)
 rrReflogOf[gitDirectory_String, ref_String] :=
 	With[{file = FileNameJoin[Join[{gitDirectory, "logs"}, StringSplit[ref, "/"]]]},
@@ -694,6 +727,105 @@ VerificationTest[
 ]
 
 
+(* The messages give the details of what failed with the index, which General::noindex and General::cantwriteindex have
+   no place for *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2, locked, corrupt},
+			{c1, c2} = rrTwoCommits[];
+			rrPutGitFile["index.lock", ""];
+			locked = rrMessageTexts[GitResetRepo[$Repo, c1, "Hard"]];
+			DeleteFile[rrGitFile["index.lock"]];
+			rrPutGitFile["index", "This is not an index, but it is longer than the checksum at the end of one."];
+			corrupt = rrMessageTexts[GitResetRepo[$Repo, c1, "Hard"]];
+			{
+				MatchQ[locked, {{"cantwriteindex", text_String}} /;
+					StringStartsQ[text, "GitResetRepo failed to update the index with the error \"the index is locked: "] &&
+					StringEndsQ[text, "index.lock exists\"."]],
+				MatchQ[corrupt, {{"noindex", text_String}} /;
+					StringStartsQ[text, "GitResetRepo failed to read the index with the error \""] &&
+					!StringContainsQ[text, "the index could not be read"]],
+				ToGitObject[$Repo, "HEAD"] === c2,
+				rrReadFile /@ {"a.txt", "b.txt", "c.txt"}
+			}
+		]]
+	,
+	{True, True, True, {"a-staged", "b-unstaged", "c2"}}
+	,
+	{GitResetRepo::cantwriteindex, GitResetRepo::noindex}
+	,
+	TestID -> "reset-repo-IndexMessages"
+]
+
+
+(* libgit2 doesn't support sparse checkouts: it would clear the skip-worktree bits that git reset keeps, so that the files
+   outside of the sparse checkout would look deleted, and a hard reset would write them. So a "Mixed" or "Hard" reset
+   is refused, and changes nothing, where core.sparseCheckout is true, ... *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2, index, result},
+			{c1, c2} = rrTwoCommits[];
+			With[{stream = OpenAppend[rrGitFile["config"]]},
+				WriteString[stream, "[core]\n\tsparseCheckout = true\n"]; Close[stream]];
+			index = BinaryReadList[rrGitFile["index"]];
+			{
+				rrMessageTexts[result = {GitResetRepo[$Repo, c1, "Mixed"], GitResetRepo[$Repo, c1, "hard"]}],
+				result,
+				ToGitObject[$Repo, "HEAD"] === c2,
+				rrGitFilesExist[{"ORIG_HEAD"}],
+				BinaryReadList[rrGitFile["index"]] === index,
+				rrReadFile /@ {"a.txt", "b.txt", "c.txt"},
+				GitResetRepo[$Repo, c1, "Soft"] === c1,
+				BinaryReadList[rrGitFile["index"]] === index
+			}
+		]]
+	,
+	{
+		{
+			{"sparse", "A \"Mixed\" reset can't be done in a sparse checkout (where core.sparseCheckout is true, or index " <>
+				"entries have the skip-worktree bit), as GitResetRepo can't keep the skip-worktree bits. Use git reset instead."},
+			{"sparse", "A \"Hard\" reset can't be done in a sparse checkout (where core.sparseCheckout is true, or index " <>
+				"entries have the skip-worktree bit), as GitResetRepo can't keep the skip-worktree bits. Use git reset instead."}
+		},
+		{$Failed, $Failed}, True, {False}, True, {"a-staged", "b-unstaged", "c2"}, True, True
+	}
+	,
+	{GitResetRepo::sparse, GitResetRepo::sparse}
+	,
+	TestID -> "reset-repo-SparseCheckoutConfig"
+]
+
+
+(* ... or where index entries have the skip-worktree bit, as those outside of a sparse checkout have, even when
+   core.sparseCheckout isn't set (git update-index --skip-worktree). Here c.txt is outside, and not in the working tree. *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2, index},
+			{c1, c2} = rrTwoCommits[];
+			rrSetSkipWorktree[{"c.txt"}];
+			DeleteFile[rrFile["c.txt"]];
+			index = BinaryReadList[rrGitFile["index"]];
+			{
+				GitResetRepo[$Repo, c1, "Mixed"],
+				GitResetRepo[$Repo, "HEAD", "Hard"],
+				ToGitObject[$Repo, "HEAD"] === c2,
+				BinaryReadList[rrGitFile["index"]] === index,
+				rrReadFile /@ {"a.txt", "b.txt", "c.txt"},
+				GitResetRepo[$Repo, c1, "Soft"] === c1,
+				ToGitObject[$Repo, "master"] === c1,
+				BinaryReadList[rrGitFile["index"]] === index,
+				rrReadFile /@ {"a.txt", "b.txt", "c.txt"}
+			}
+		]]
+	,
+	{$Failed, $Failed, True, True, {"a-staged", "b-unstaged", None}, True, True, True, {"a-staged", "b-unstaged", None}}
+	,
+	{GitResetRepo::sparse, GitResetRepo::sparse}
+	,
+	TestID -> "reset-repo-SkipWorktree"
+]
+
+
 (* What isn't a commit, or a mode *)
 VerificationTest[
 	rrWithRepo[
@@ -757,6 +889,8 @@ $rrGitVersion = Replace[Quiet[RunProcess[{"git", "--version"}]], {
 			FromDigits /@ {major, minor}, 1], None],
 	_ -> None}];
 $rrGitInstalled = MatchQ[$rrGitVersion, {major_, minor_} /; major > 2 || major == 2 && minor >= 24];
+(* git sparse-checkout (git 2.25), and its sparse index (git 2.32) *)
+rrGitAtLeast[version_List] := $rrGitInstalled && Order[$rrGitVersion, version] < 1;
 If[!$rrGitInstalled, Print["git 2.24 or later is not installed (", $rrGitVersion, "): the comparisons with git reset are skipped."]];
 
 rrGit[dir_String, args__String] := RunProcess[{"git", "-c", "core.editor=true", "-C", dir, args}];
@@ -813,6 +947,22 @@ rrGitRepo["unborn", dir_] := (
 	rrGitDo[dir, "init", "-q"];
 	rrGitWrite[dir, "a.txt", "a"]; rrGitWrite[dir, "b.txt", "b"]; rrGitDo[dir, "add", "-A"];
 	rrGitWrite[dir, "u.txt", "u"]);
+(* A sparse checkout of in/, which leaves out/b.txt out of the working tree, with the skip-worktree bit in the index *)
+rrGitRepo["sparse", dir_] := (
+	rrGitDo[dir, "init", "-q"];
+	CreateDirectory[FileNameJoin[{dir, #}]]& /@ {"in", "out"};
+	rrGitWrite[dir, "in/a.txt", "a1"]; rrGitWrite[dir, "out/b.txt", "b1"]; rrGitWrite[dir, "top.txt", "t1"];
+	rrGitDo[dir, "add", "-A"]; rrGitDo[dir, "commit", "-q", "-m", "c1"];
+	rrGitWrite[dir, "in/a.txt", "a2"]; rrGitWrite[dir, "out/b.txt", "b2"]; rrGitWrite[dir, "top.txt", "t2"];
+	rrGitDo[dir, "add", "-A"]; rrGitDo[dir, "commit", "-q", "-m", "c2"];
+	rrGitDo[dir, "sparse-checkout", "init", "--cone"]; rrGitDo[dir, "sparse-checkout", "set", "in"];
+	rrGitWrite[dir, "in/a.txt", "a-unstaged"]; rrGitWrite[dir, "top.txt", "t-staged"]; rrGitDo[dir, "add", "top.txt"]);
+(* the same with a sparse index, which has out/ as a single entry *)
+rrGitRepo["sparse-index", dir_] := (rrGitRepo["sparse", dir]; rrGitDo[dir, "sparse-checkout", "init", "--cone", "--sparse-index"]);
+(* the skip-worktree bit without a sparse checkout *)
+rrGitRepo["skip-worktree", dir_] := (rrGitRepo["dirty", dir]; rrGitDo[dir, "update-index", "--skip-worktree", "b.txt"]);
+(* a sparse checkout that has no file with the skip-worktree bit (yet) *)
+rrGitRepo["sparse-config", dir_] := (rrGitRepo["dirty", dir]; rrGitDo[dir, "config", "core.sparseCheckout", "true"]);
 
 (* What a reset can change in a repo, as git sees it *)
 $rrOperationFiles = {"MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "MERGE_AUTOSTASH", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
@@ -822,7 +972,8 @@ rrGitState[dir_String] := <|
 	"HeadRef" -> rrGit[dir, "symbolic-ref", "-q", "HEAD"]["StandardOutput"],
 	"ORIG_HEAD" -> rrGit[dir, "rev-parse", "-q", "--verify", "ORIG_HEAD"]["StandardOutput"],
 	"Branches" -> rrGit[dir, "for-each-ref", "--format=%(refname) %(objectname)"]["StandardOutput"],
-	"Index" -> rrGit[dir, "ls-files", "-s"]["StandardOutput"],
+	(* with S for the entries that have the skip-worktree bit *)
+	"Index" -> rrGit[dir, "ls-files", "-s", "-t"]["StandardOutput"],
 	"Status" -> rrGit[dir, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignored"]["StandardOutput"],
 	"Files" -> Association[
 		(FileNameDrop[#, FileNameDepth[dir]] -> ReadString[#])& /@
@@ -854,6 +1005,26 @@ rrCompareWithGitReset[repo_String, rev_String, mode_String] :=
 			{repo, rev, mode, "git" -> gitResult, "GitLink" -> gitLinkResult,
 				Select[Keys[gitStateAfter], gitStateAfter[#] =!= gitLinkStateAfter[#]&],
 				gitStateAfter, gitLinkStateAfter}]
+	];
+
+(* Gives True if GitResetRepo fails on a repo of rrGitRepo with the message tag, and changes nothing that git sees, or
+   else what it did *)
+rrGitResetRepoRefused[repo_String, rev_String, mode_String, tag_String] :=
+	Module[{dir, before, index, gitLinkRepo, messages = {}, result, after},
+		dir = FileNameJoin[{$rrTestRoot, "git-" <> ToString[++$rrCount]}];
+		CreateDirectory[dir];
+		rrGitRepo[repo, dir];
+		before = rrGitState[dir];
+		index = BinaryReadList[FileNameJoin[{dir, ".git", "index"}]];
+		gitLinkRepo = GitOpen[dir];
+		result = Internal`HandlerBlock[{"Message", AppendTo[messages, #]&}, Quiet[GitResetRepo[gitLinkRepo, rev, mode]]];
+		GitClose[gitLinkRepo];
+		messages = Cases[messages, Hold[Message[MessageName[GitResetRepo, t_String], ___], _] :> t];
+		after = Append[rrGitState[dir], "IndexFile" -> BinaryReadList[FileNameJoin[{dir, ".git", "index"}]]];
+		Quiet[DeleteDirectory[dir, DeleteContents -> True]];
+		If[result === $Failed && messages === {tag} && after === Append[before, "IndexFile" -> index],
+			True,
+			{repo, rev, mode, result, messages, Select[Keys[after], after[#] =!= Lookup[before, #, index]&]}]
 	];
 
 
@@ -894,6 +1065,36 @@ If[$rrGitInstalled,
 		ConstantArray[True, 12]
 		,
 		TestID -> "reset-repo-GitResetRebaseAndDetachedHead"
+	]
+]
+
+
+(* libgit2 doesn't support sparse checkouts, so GitResetRepo refuses a "Mixed" or "Hard" reset in one, where git reset
+   keeps the skip-worktree bits (and leaves the files that have them out of the working tree). It changes nothing then.
+   A "Soft" reset does what git's does. *)
+If[rrGitAtLeast[{2, 25}],
+	VerificationTest[
+		Flatten[{
+			Table[rrGitResetRepoRefused[repo, rev, mode, "sparse"],
+				{repo, {"sparse", "skip-worktree", "sparse-config"}}, {rev, {"HEAD", "HEAD~1"}}, {mode, {"Mixed", "Hard"}}],
+			Table[rrCompareWithGitReset[repo, "HEAD~1", "Soft"], {repo, {"sparse", "skip-worktree", "sparse-config"}}]
+		}]
+		,
+		ConstantArray[True, 15]
+		,
+		TestID -> "reset-repo-GitResetSparseCheckout"
+	]
+]
+
+
+(* libgit2 can't read a sparse index, so GitResetRepo fails in any mode with a sparse index, and changes nothing *)
+If[rrGitAtLeast[{2, 32}],
+	VerificationTest[
+		Table[rrGitResetRepoRefused["sparse-index", "HEAD~1", mode, "noindex"], {mode, {"Soft", "Mixed", "Hard"}}]
+		,
+		{True, True, True}
+		,
+		TestID -> "reset-repo-GitResetSparseIndex"
 	]
 ]
 
