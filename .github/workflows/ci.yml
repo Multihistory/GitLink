@@ -267,7 +267,8 @@ jobs:
       - name: Check documentation
         if: needs.docs.outputs.built == 'true'
         run: |
-          # The built pages and both search indexes: Wolfram 12 can't read SearchIndex, and makes its own from Index.
+          # The built pages and both search indexes: Wolfram 12 (and perhaps 13 and 14, which haven't been tried) can't
+          # read SearchIndex, and makes its own from Index.
           contents="$(unzip -Z1 build/paclet/GitLink-*.paclet)"
           for path in ReferencePages/Symbols/GitOpen.nb 'ReferencePages/Symbols/$GitCredentialsFile.nb' \
             ReferencePages/Symbols/GitResetRepo.nb Guides/GitInterfaces.nb SearchIndex/ Index/; do
