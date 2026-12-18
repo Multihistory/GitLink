@@ -4,7 +4,8 @@ GitLink has two parts: the Wolfram Language package in [GitLink](GitLink), and a
 that wraps [libgit2](https://libgit2.org). This document covers how to build, test and pack the library.
 
 [CI](.github/workflows/ci.yml) builds the library for all the supported platforms (MacOSX-ARM64, MacOSX-x86-64,
-Linux-x86-64 and Windows-x86-64), tests it, packs the paclet, and publishes a release for each `v*` tag.
+Linux-x86-64 and Windows-x86-64), checks it, packs the paclet, tests the paclet on Linux in Wolfram Engine 15.0, 12.3.0
+and 12.1.1 (the last release of 12.1, the oldest version GitLink supports), and publishes a release for each `v*` tag.
 
 #### Prerequisites
 
