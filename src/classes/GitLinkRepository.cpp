@@ -463,12 +463,6 @@ void GitLinkRepository::removeBranchState() const
 	git_error_clear();
 
 	cleanupOperationState();
-	const std::string labels = gitDirectory + "MERGE_LABELS";
-#if WIN
-	_wremove(std::filesystem::u8path(labels).c_str());
-#else
-	remove(labels.c_str());
-#endif
 	if (endsSequence)
 		removeDirectory(gitDirectory + "sequencer");
 }

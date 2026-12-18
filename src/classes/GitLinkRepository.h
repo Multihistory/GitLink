@@ -65,9 +65,9 @@ public:
 	void cleanupOperationState() const;
 
 	/// What git reset (git's remove_branch_state) does to end a merge, cherry-pick or revert in progress: what
-	/// cleanupOperationState does, and also removes MERGE_LABELS, moves an autostash that git merge --autostash left
-	/// (MERGE_AUTOSTASH) to the stash list, and removes sequencer/ if the cherry-pick or revert was the last of a
-	/// sequence. Rebases and bisects are left alone.
+	/// cleanupOperationState does, and also moves an autostash that git merge --autostash left (MERGE_AUTOSTASH) to
+	/// the stash list, and removes sequencer/ if the cherry-pick or revert was the last of a sequence. Rebases and
+	/// bisects are left alone.
 	void removeBranchState() const;
 
 	/// Whether a file or directory (or with directory, a directory) exists at the path, which is in UTF-8 (as libgit2
