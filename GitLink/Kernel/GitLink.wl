@@ -209,6 +209,11 @@ GitReset::usage = "GitReset[repo, path] resets the index entries of the file or 
 matching the glob pattern path, to their versions in the HEAD commit of repo, and returns the list of files which \
 it reset.\nGitReset[repo, {path1, path2, ...}] resets several paths.\nGitReset[repo, All] resets the whole index.";
 
+GitResetRepo::usage = "GitResetRepo[repo, ref] moves the branch which HEAD is on in repo, or a detached HEAD, to the \
+commit ref, a branch, tag, SHA or other revision, or a GitObject, resets the index to match it, and returns the commit \
+as a GitObject.\nGitResetRepo[repo, ref, mode] moves the branch to ref, and resets the index with mode \"Mixed\", the \
+index and the working tree with \"Hard\", or neither with \"Soft\", as git reset --mixed, --hard or --soft does.";
+
 GitCreateBranch::usage = "GitCreateBranch[repo, branch] creates a local branch named branch at the HEAD commit of \
 repo, and gives True if it succeeds and False otherwise.\n\
 GitCreateBranch[repo, branch, ref] creates the branch at ref, a branch, tag, SHA or GitObject.";
@@ -1153,10 +1158,6 @@ GitReset[repo_GitRepo, All, opts:OptionsPattern[]] := GitReset[repo, "*", opts]
 GitReset[repo_GitRepo, paths:{___String}, opts:OptionsPattern[]] :=
 	Flatten[GitReset[repo, #, opts]& /@ paths]
 
-
-GitResetRepo::usage = "GitResetRepo[repo, ref] resets the current branch of repo (or a detached HEAD) to the commit \
-ref, and the index to match it.\nGitResetRepo[repo, ref, mode] resets the current branch to ref, and also the index \
-with mode \"Mixed\", the index and the working tree with \"Hard\", or neither with \"Soft\".";
 
 (* git reset --soft, --mixed or --hard, without paths. The mode's name is in any case, as in "HARD". *)
 GitResetRepo[repo_GitRepo, ref:(_String|_GitObject), mode_:"Mixed"] :=

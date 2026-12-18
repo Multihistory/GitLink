@@ -10,10 +10,10 @@
 NotebookFileLineBreakTest
 NotebookFileLineBreakTest
 NotebookDataPosition[       154,          7]
-NotebookDataLength[     21584,        540]
-NotebookOptionsPosition[     14232,        393]
-NotebookOutlinePosition[     14703,        410]
-CellTagsIndexPosition[     14660,        407]
+NotebookDataLength[     22107,        552]
+NotebookOptionsPosition[     14636,        403]
+NotebookOutlinePosition[     15107,        420]
+CellTagsIndexPosition[     15064,        417]
 WindowFrame->Normal*)
 
 (* Beginning of Notebook Content *)
@@ -297,6 +297,16 @@ Cell[TextData[{
 
 Cell[TextData[{
  Cell[BoxData[
+  ButtonBox["GitResetRepo",
+   BaseStyle->{"Link", "PrimaryObject"},
+   ButtonData->"paclet:GitLink/ref/GitResetRepo"]], "InlineGuideFunction",
+  ExpressionUUID->"514039dd-92cd-4bfc-beba-3f047d455c97"],
+ " \[LongDash] move the current branch to a new commit, as git reset does"
+}], "GuideText",
+ CellID->2146788829,ExpressionUUID->"8fcdd379-51bc-4e99-bbbf-aec9bb8fa893"],
+
+Cell[TextData[{
+ Cell[BoxData[
   ButtonBox["GitUpstreamBranch",
    BaseStyle->{"Link", "PrimaryObject"},
    ButtonData->"paclet:GitLink/ref/GitUpstreamBranch"]], 
@@ -504,43 +514,45 @@ Cell[9777, 273, 489, 10, 70, "GuideText",ExpressionUUID->"1ffaee2a-97eb-43df-b9b
  CellID->1463276848],
 Cell[10269, 285, 503, 10, 70, "GuideText",ExpressionUUID->"79919553-75ce-4aa0-94c9-3cb01748b5a0",
  CellID->1253432218],
-Cell[10775, 297, 515, 11, 70, "GuideText",ExpressionUUID->"cc97cd44-1ddb-4961-a6d9-8be1d9588c16",
+Cell[10775, 297, 401, 8, 70, "GuideText",ExpressionUUID->"8fcdd379-51bc-4e99-bbbf-aec9bb8fa893",
+ CellID->2146788829],
+Cell[11179, 307, 515, 11, 70, "GuideText",ExpressionUUID->"cc97cd44-1ddb-4961-a6d9-8be1d9588c16",
  CellID->1166304735],
-Cell[11293, 310, 502, 11, 70, "GuideText",ExpressionUUID->"b2450b67-7232-476e-8972-8bcab3d3617a",
+Cell[11697, 320, 502, 11, 70, "GuideText",ExpressionUUID->"b2450b67-7232-476e-8972-8bcab3d3617a",
  CellID->1389879214]
 }, Open  ]],
 Cell[CellGroupData[{
-Cell[11832, 326, 242, 3, 70, "GuideFunctionsSubsection",ExpressionUUID->"febec3eb-d7f6-4082-81e7-e2a55fa682cf",
+Cell[12236, 336, 242, 3, 70, "GuideFunctionsSubsection",ExpressionUUID->"febec3eb-d7f6-4082-81e7-e2a55fa682cf",
  CellID->102089592],
-Cell[12077, 331, 508, 10, 70, "GuideText",ExpressionUUID->"2880b21e-2172-418f-a0ac-30c9c0ad93a1",
+Cell[12481, 341, 508, 10, 70, "GuideText",ExpressionUUID->"2880b21e-2172-418f-a0ac-30c9c0ad93a1",
  CellID->1079191445],
-Cell[12588, 343, 480, 10, 70, "GuideText",ExpressionUUID->"6c7af938-4f68-4636-9faa-ad252f2f233f",
+Cell[12992, 353, 480, 10, 70, "GuideText",ExpressionUUID->"6c7af938-4f68-4636-9faa-ad252f2f233f",
  CellID->323733553]
 }, Open  ]],
 Cell[CellGroupData[{
-Cell[13105, 358, 103, 1, 70, "GuideDelimiter",ExpressionUUID->"08869bd3-4024-48c1-bac4-21fb01a4d33b",
+Cell[13509, 368, 103, 1, 70, "GuideDelimiter",ExpressionUUID->"08869bd3-4024-48c1-bac4-21fb01a4d33b",
  CellID->311258892],
-Cell[13211, 361, 126, 1, 70, "InlineGuideFunctionListing",ExpressionUUID->"17063125-d79b-47ec-949c-e966743afdc9",
+Cell[13615, 371, 126, 1, 70, "InlineGuideFunctionListing",ExpressionUUID->"17063125-d79b-47ec-949c-e966743afdc9",
  CellID->58033752]
 }, Open  ]]
 }, Open  ]],
 Cell[CellGroupData[{
-Cell[13386, 368, 117, 1, 70, "GuideTutorialsSection",ExpressionUUID->"fd436ebe-32ba-4fd6-96fc-593d3341ed0d",
+Cell[13790, 378, 117, 1, 70, "GuideTutorialsSection",ExpressionUUID->"fd436ebe-32ba-4fd6-96fc-593d3341ed0d",
  CellID->415694126],
-Cell[13506, 371, 104, 1, 70, "GuideTutorial",ExpressionUUID->"b795efe3-58d3-4390-b8ef-e9426ff03ffa",
+Cell[13910, 381, 104, 1, 70, "GuideTutorial",ExpressionUUID->"b795efe3-58d3-4390-b8ef-e9426ff03ffa",
  CellID->806871991],
-Cell[13613, 374, 105, 1, 70, "GuideTutorial",ExpressionUUID->"95d18de9-9d38-4cf7-8534-1be23f1d04af",
+Cell[14017, 384, 105, 1, 70, "GuideTutorial",ExpressionUUID->"95d18de9-9d38-4cf7-8534-1be23f1d04af",
  CellID->1885805579]
 }, Open  ]],
 Cell[CellGroupData[{
-Cell[13755, 380, 117, 1, 70, "GuideMoreAboutSection",ExpressionUUID->"69619154-4b62-48f9-922a-a173e45c1fff",
+Cell[14159, 390, 117, 1, 70, "GuideMoreAboutSection",ExpressionUUID->"69619154-4b62-48f9-922a-a173e45c1fff",
  CellID->23220180],
-Cell[13875, 383, 106, 1, 70, "GuideMoreAbout",ExpressionUUID->"1951444d-bd6c-4d9d-a539-ab9e0d16e353",
+Cell[14279, 393, 106, 1, 70, "GuideMoreAbout",ExpressionUUID->"1951444d-bd6c-4d9d-a539-ab9e0d16e353",
  CellID->1567025153],
-Cell[13984, 386, 105, 1, 70, "GuideMoreAbout",ExpressionUUID->"301fcae8-a3b4-4609-8dc0-dcb7c366eda3",
+Cell[14388, 396, 105, 1, 70, "GuideMoreAbout",ExpressionUUID->"301fcae8-a3b4-4609-8dc0-dcb7c366eda3",
  CellID->252299663]
 }, Open  ]],
-Cell[14104, 390, 124, 1, 70, "GuideRelatedLinksSection",ExpressionUUID->"d7ae784f-d4eb-4eae-a74a-86d248e66f2e",
+Cell[14508, 400, 124, 1, 70, "GuideRelatedLinksSection",ExpressionUUID->"d7ae784f-d4eb-4eae-a74a-86d248e66f2e",
  CellID->415694148]
 }
 ]

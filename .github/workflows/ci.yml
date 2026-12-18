@@ -270,7 +270,7 @@ jobs:
           # The built pages and both search indexes: Wolfram 12 can't read SearchIndex, and makes its own from Index.
           contents="$(unzip -Z1 build/paclet/GitLink-*.paclet)"
           for path in ReferencePages/Symbols/GitOpen.nb 'ReferencePages/Symbols/$GitCredentialsFile.nb' \
-            Guides/GitInterfaces.nb SearchIndex/ Index/; do
+            ReferencePages/Symbols/GitResetRepo.nb Guides/GitInterfaces.nb SearchIndex/ Index/; do
             if ! grep -qF "/Documentation/English/${path}" <<<"${contents}"; then
               echo "::error::The paclet has no Documentation/English/${path}."
               exit 1

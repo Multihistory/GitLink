@@ -97,7 +97,7 @@ This writes them to `build/documentation/Documentation` (give another directory 
 library. It's tested with Wolfram 15.0, which CI builds with. It gives the label at the top left of each page a plain
 color instead of the `LightDarkSwitched` one that Wolfram 15.0 gives it, which versions before 14.2 can't show. The
 script fails if a page fails to build, or if a built page has a placeholder ("XXXX") or a link to a page that doesn't
-exist. Pages marked as future, such as GitResetRepo's, aren't built, and links to them only give a warning. The build
+exist. Pages marked as future (none are now) aren't built, and links to them only give a warning. The build
 takes a minute or a few, but a front end that can't start can make it hang, so CI runs it under `timeout`.
 
 To run it in a sandboxed kernel, as for the tests above, also copy the password file to

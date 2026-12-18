@@ -936,12 +936,12 @@ VerificationTest[
 
 
 (* ::Text:: *)
-(*Every exported symbol has a usage message, which starts with its name, so that ?GitOpen describes GitOpen. (GitResetRepo isn't implemented yet.) The symbols are held, as $GitCredentialsFile has a value.*)
+(*Every exported symbol has a usage message, which starts with its name, so that ?GitOpen describes GitOpen. The symbols are held, as $GitCredentialsFile has a value.*)
 
 
 VerificationTest[
-	Module[{names = Complement[Names["GitLink`*"], {"GitResetRepo"}]},
-		{Length[names] >= 52,
+	Module[{names = Names["GitLink`*"]},
+		{Length[names] >= 53,
 			Select[names, !StringStartsQ[
 				Replace[ToExpression["GitLink`" <> #, InputForm, Function[symbol, MessageName[symbol, "usage"], HoldFirst]],
 					Except[_String] -> ""],
