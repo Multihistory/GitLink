@@ -63,11 +63,11 @@ VerificationTest[
 
 
 (* ::Text:: *)
-(*Conflicting changes to the same option name across branches (including Rule vs RuleDelayed or differing values) fail cleanly rather than producing duplicate options.*)
+(*Regression tests: conflicting changes to the same option name across branches (including Rule vs RuleDelayed, string vs symbol names, and edits that would otherwise merge into duplicate option names such as inserting Saveable while the other branch rewrites WindowTitle into Saveable) fail cleanly.*)
 
 
 VerificationTest[
-	Module[{r1, c1, r2, c2},
+	Module[{r1, c1, r2, c2, r3, c3, r4, c4},
 		{r1, c1} = runMerge3[
 			Notebook[{Cell["a", "Text"]}, DynamicUpdating -> False],
 			Notebook[{Cell["a", "Text"]}, DynamicUpdating -> True],
@@ -78,24 +78,87 @@ VerificationTest[
 			Notebook[{Cell["a", "Text"]}, Background -> White, Evaluator -> None],
 			Notebook[{Cell["a", "Text"]}, Background -> White, Evaluator -> Automatic]
 		];
-		{r1, c1, r2, c2}
+		(* Exercises the post-merge duplicate-option check: ours inserts Saveable while theirs replaces WindowTitle with Saveable. *)
+		{r3, c3} = runMerge3[
+			Notebook[{Cell["a", "Text"]}, Background -> 1, WindowTitle -> "c"],
+			Notebook[{Cell["a", "Text"]}, Background -> 1, Saveable -> False, WindowTitle -> "c"],
+			Notebook[{Cell["a", "Text"]}, Background -> 1, Saveable -> True]
+		];
+		(* Concurrent string vs symbol option addition must conflict rather than emitting both. *)
+		{r4, c4} = runMerge3[
+			Notebook[{Cell["a", "Text"]}, Background -> 1],
+			Notebook[{Cell["a", "Text"]}, Background -> 1, WindowTitle -> "l"],
+			Notebook[{Cell["a", "Text"]}, Background -> 1, "WindowTitle" -> "r"]
+		];
+		{r1, c1, r2, c2, r3, c3, r4, c4}
 	],
-	{$Failed, None, $Failed, None},
+	{$Failed, None, $Failed, None, $Failed, None, $Failed, None},
 	TestID -> "notebook-merge3-conflicting-same-option-fails"
 ]
 
 
 (* ::Text:: *)
-(*Invalid option lists such as WindowSize -> Sequence[] still fail cleanly.*)
+(*Duplicate ScrollingOptions sub-option lists are combined (keeping the first setting per sub-option, as the Front End does), while duplicate NotebookEventActions and TaggingRules keep only the first rule.*)
 
 
 VerificationTest[
-	First @ runMerge3[
-		Notebook[{Cell["a", "Text"]}, WindowSize -> Sequence[]],
-		Notebook[{Cell["a", "Text"]}, WindowSize -> {800, 600}],
-		Notebook[{Cell["a", "Text"]}, WindowSize -> {800, 600}]
+	Module[{res, cap},
+		ClearAll[Global`nm3ScrollHit];
+		{res, cap} = runMerge3[
+			Notebook[{Cell["a", "Text"], Cell["b", "Text"]},
+				ScrollingOptions -> {"VerticalScrollRange" -> Fit},
+				ScrollingOptions -> {"HorizontalScrollRange" -> 500, "VerticalScrollRange" -> 100},
+				NotebookEventActions -> {},
+				NotebookEventActions -> {"WindowClose" :> (Global`nm3ScrollHit = 1)},
+				TaggingRules -> {"k" -> 1},
+				TaggingRules -> {"k2" -> 2}],
+			Notebook[{Cell["ours", "Text"], Cell["b", "Text"]},
+				ScrollingOptions -> {"VerticalScrollRange" -> Fit},
+				ScrollingOptions -> {"HorizontalScrollRange" -> 500, "VerticalScrollRange" -> 100},
+				NotebookEventActions -> {},
+				NotebookEventActions -> {"WindowClose" :> (Global`nm3ScrollHit = 2)},
+				TaggingRules -> {"k" -> 1},
+				TaggingRules -> {"k2" -> 2}],
+			Notebook[{Cell["a", "Text"], Cell["theirs", "Text"]},
+				ScrollingOptions -> {"VerticalScrollRange" -> Fit},
+				ScrollingOptions -> {"HorizontalScrollRange" -> 500, "VerticalScrollRange" -> 100},
+				NotebookEventActions -> {},
+				NotebookEventActions -> {"WindowClose" :> (Global`nm3ScrollHit = 3)},
+				TaggingRules -> {"k" -> 1},
+				TaggingRules -> {"k2" -> 2}]
+		];
+		{res,
+			cap === HoldComplete[
+				Notebook[{Cell["ours", "Text"], Cell["theirs", "Text"]},
+					NotebookEventActions -> {},
+					ScrollingOptions -> {"VerticalScrollRange" -> Fit, "HorizontalScrollRange" -> 500},
+					TaggingRules -> {"k" -> 1}],
+				{}],
+			ValueQ[Global`nm3ScrollHit]}
 	],
-	$Failed,
+	{"MERGED", True, False},
+	TestID -> "notebook-merge3-combines-scrolling-options-and-keeps-first-for-others"
+]
+
+
+(* ::Text:: *)
+(*Regression tests: invalid input option lists (including WindowSize -> Sequence[] and non-option arguments that one branch deletes) fail cleanly up front.*)
+
+
+VerificationTest[
+	{
+		First @ runMerge3[
+			Notebook[{Cell["a", "Text"]}, WindowSize -> Sequence[]],
+			Notebook[{Cell["a", "Text"]}, WindowSize -> {800, 600}],
+			Notebook[{Cell["a", "Text"]}, WindowSize -> {800, 600}]
+		],
+		First @ runMerge3[
+			Notebook[{Cell["a", "Text"]}, Background -> White, "notAnOption"],
+			Notebook[{Cell["a", "Text"]}, Background -> White, "notAnOption"],
+			Notebook[{Cell["a", "Text"]}, Background -> White]
+		]
+	},
+	{$Failed, $Failed},
 	TestID -> "notebook-merge3-invalid-option-sequence-fails"
 ]
 
@@ -193,7 +256,11 @@ VerificationTest[
 				Cell[BoxData[HoldComplete[ImageSizeCache -> {39, 40}]], "Output"],
 				Cell[BoxData[ActionMenuBox["m", {"a" :> (ImageSizeCache -> {41, 42})},
 					ImageSizeCache -> {43, 44}]], "Output"],
-				Cell["c", "Text", CellDynamicExpression :> (ImageSizeCache -> {45, 46}; ExpressionUUID -> "keep")]
+				Cell["c", "Text", CellDynamicExpression :> (ImageSizeCache -> {45, 46}; ExpressionUUID -> "keep")],
+				Cell[BoxData[DynamicModuleBox[{GridBox[{{Cell["x", ExpressionUUID -> "u"]}}]}]], "Output"],
+				Cell[BoxData[TemplateBox[<|"box" -> DynamicBox["x", ImageSizeCache -> {47, 48}],
+					"code" :> (Global`nm3PurgeBoxHit = 7; ImageSizeCache -> {49, 50})|>, "Tag"]], "Output"],
+				Cell[BoxData[Dynamic[Global`nm3PurgeBoxHit = 8, ImageSizeCache -> {51, 52}]], "Output"]
 			}] === {
 				Cell[TextData[{"hi ", Cell[BoxData[RowBox[{"x"}]]]}], "Text"],
 				Cell[StyleData["Section"], ImageSizeCache -> {5, 6}],
@@ -216,7 +283,11 @@ VerificationTest[
 				Cell[BoxData[Function[ImageSizeCache -> {37, 38}]], "Output"],
 				Cell[BoxData[HoldComplete[ImageSizeCache -> {39, 40}]], "Output"],
 				Cell[BoxData[ActionMenuBox["m", {"a" :> (ImageSizeCache -> {41, 42})}]], "Output"],
-				Cell["c", "Text", CellDynamicExpression :> (ImageSizeCache -> {45, 46}; ExpressionUUID -> "keep")]
+				Cell["c", "Text", CellDynamicExpression :> (ImageSizeCache -> {45, 46}; ExpressionUUID -> "keep")],
+				Cell[BoxData[DynamicModuleBox[{GridBox[{{Cell["x", ExpressionUUID -> "u"]}}]}]], "Output"],
+				Cell[BoxData[TemplateBox[<|"box" -> DynamicBox["x"],
+					"code" :> (Global`nm3PurgeBoxHit = 7; ImageSizeCache -> {49, 50})|>, "Tag"]], "Output"],
+				Cell[BoxData[Dynamic[Global`nm3PurgeBoxHit = 8]], "Output"]
 			}
 		];
 		{cleaned, ValueQ[Global`nm3PurgeBoxHit]}
@@ -226,16 +297,82 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*Machine-dependent ImageSizeCache inside summary-box PaneSelectorBox openers (e.g. SparseArray), TabViewBox rules, Dynamic trailing options, and TemplateBox associations, as well as ExpressionUUID on inline cells inside CellFrameLabels and TaggingRules, are still stripped so differing caches/UUIDs do not cause spurious merge conflicts.*)
+
+
+VerificationTest[
+	Module[{sa, mkSaNb, rSa, rTab, rDynOpt, rAssoc, rFrameLbl, rTagGrid},
+		sa = ToBoxes[SparseArray[{1 -> 1}, 10]];
+		mkSaNb[first_, cache_, last_] :=
+			Notebook[{
+				Cell[first, "Text"],
+				Cell[BoxData[sa /. DynamicBox[expr_, opts___] :>
+					DynamicBox[expr, ImageSizeCache -> {cache, {0., cache}}, opts]], "Output"],
+				Cell[last, "Text"]}];
+		rSa = First @ runMerge3[
+			mkSaNb["a", 10., "b"],
+			mkSaNb["ours", 12., "b"],
+			mkSaNb["a", 14., "theirs"]];
+		rTab = First @ runMerge3[
+			Notebook[{Cell["a", "Text"], Cell[BoxData[TabViewBox[{1 -> DynamicBox["x", ImageSizeCache -> {10., {0., 10.}}]}]], "Output"], Cell["b", "Text"]}],
+			Notebook[{Cell["ours", "Text"], Cell[BoxData[TabViewBox[{1 -> DynamicBox["x", ImageSizeCache -> {11., {0., 11.}}]}]], "Output"], Cell["b", "Text"]}],
+			Notebook[{Cell["a", "Text"], Cell[BoxData[TabViewBox[{1 -> DynamicBox["x", ImageSizeCache -> {12., {0., 12.}}]}]], "Output"], Cell["theirs", "Text"]}]
+		];
+		rDynOpt = First @ runMerge3[
+			Notebook[{Cell["a", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> Dynamic[100, ImageSizeCache -> {10., {0., 10.}}]]], "Output"], Cell["b", "Text"]}],
+			Notebook[{Cell["ours", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> Dynamic[100, ImageSizeCache -> {11., {0., 11.}}]]], "Output"], Cell["b", "Text"]}],
+			Notebook[{Cell["a", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> Dynamic[100, ImageSizeCache -> {12., {0., 12.}}]]], "Output"], Cell["theirs", "Text"]}]
+		];
+		rAssoc = First @ runMerge3[
+			Notebook[{Cell["a", "Text"], Cell[BoxData[TemplateBox[<|"b" -> DynamicBox["x", ImageSizeCache -> {10., {0., 10.}}]|>, "T"]], "Output"], Cell["b", "Text"]}],
+			Notebook[{Cell["ours", "Text"], Cell[BoxData[TemplateBox[<|"b" -> DynamicBox["x", ImageSizeCache -> {11., {0., 11.}}]|>, "T"]], "Output"], Cell["b", "Text"]}],
+			Notebook[{Cell["a", "Text"], Cell[BoxData[TemplateBox[<|"b" -> DynamicBox["x", ImageSizeCache -> {12., {0., 12.}}]|>, "T"]], "Output"], Cell["theirs", "Text"]}]
+		];
+		rFrameLbl = First @ runMerge3[
+			Notebook[{Cell["a", "Text"], Cell["m", "Text", CellFrameLabels -> {{Cell["lbl", ExpressionUUID -> "u0"], None}, {None, None}}], Cell["b", "Text"]}],
+			Notebook[{Cell["ours", "Text"], Cell["m", "Text", CellFrameLabels -> {{Cell["lbl", ExpressionUUID -> "u1"], None}, {None, None}}], Cell["b", "Text"]}],
+			Notebook[{Cell["a", "Text"], Cell["m", "Text", CellFrameLabels -> {{Cell["lbl", ExpressionUUID -> "u2"], None}, {None, None}}], Cell["theirs", "Text"]}]
+		];
+		rTagGrid = First @ runMerge3[
+			Notebook[{Cell["a", "Text"], Cell["m", "Text", TaggingRules -> {"SeeAlsoGrid" -> GridBox[{{Cell["x", ExpressionUUID -> "u0"]}}]}], Cell["b", "Text"]}],
+			Notebook[{Cell["ours", "Text"], Cell["m", "Text", TaggingRules -> {"SeeAlsoGrid" -> GridBox[{{Cell["x", ExpressionUUID -> "u1"]}}]}], Cell["b", "Text"]}],
+			Notebook[{Cell["a", "Text"], Cell["m", "Text", TaggingRules -> {"SeeAlsoGrid" -> GridBox[{{Cell["x", ExpressionUUID -> "u2"]}}]}], Cell["theirs", "Text"]}]
+		];
+		{rSa, rTab, rDynOpt, rAssoc, rFrameLbl, rTagGrid}
+	],
+	{"MERGED", "MERGED", "MERGED", "MERGED", "MERGED", "MERGED"},
+	TestID -> "notebook-merge3-strips-cache-and-uuid-in-box-and-cell-data"
+]
+
+
+(* ::Text:: *)
+(*purgeBoxes short-circuits subtrees that contain neither ImageSizeCache nor ExpressionUUID, keeping large vector graphics fast.*)
+
+
+VerificationTest[
+	Module[{pts = Developer`FromPackedArray[RandomReal[1, {50000, 2}]], cell, time, res},
+		cell = Cell[BoxData[GraphicsBox[{LineBox[pts]}, ImageSizeCache -> {100., {50., 50.}}]], "Output"];
+		{time, res} = AbsoluteTiming[GitLink`Private`StandardNotebookBlock[
+			NotebookMerge3`Private`purgeBoxes[{cell}]]];
+		{FreeQ[res, ImageSizeCache], time < 2}
+	],
+	{True, True},
+	TestID -> "notebook-merge3-purge-boxes-fast-on-large-graphics"
+]
+
+
 (* ::Subsection:: *)
 (*Cell group state validation*)
 
 
 (* ::Text:: *)
-(*Valid cell group states (Open, Closed, Reverse, Automatic, and lists of integers) are accepted, while arbitrary expressions in CellGroupData are rejected before invoking the Front End.*)
+(*Valid cell group states (Open, Closed, Reverse, Automatic, lists of integers, and Dynamic expressions written by Wolfram's documentation tools) are accepted, while arbitrary expressions in CellGroupData are rejected before invoking the Front End.*)
 
 
 VerificationTest[
-	Module[{rOk, cOk, rBad1, cBad1, rBad2, cBad2},
+	Module[{rOk, cOk, rDyn, cDyn, rBad1, cBad1, rBad2, cBad2, dynState},
+		dynState = HoldComplete[Dynamic[CurrentValue[EvaluationNotebook[], {TaggingRules, "Openers", "NotesSection"}, Closed]]];
 		{rOk, cOk} = runMerge3[
 			Notebook[{
 				Cell[CellGroupData[{Cell["a", "Text"], Cell["b", "Text"]}, Open]],
@@ -247,6 +384,14 @@ VerificationTest[
 				Cell[CellGroupData[{Cell["a", "Text"], Cell["b", "Text"]}, Open]],
 				Cell[CellGroupData[{Cell["c", "Text"], Cell["d", "Text"]}, {1}]]}]
 		];
+		{rDyn, cDyn} = runMerge3[
+			Notebook[{Cell[CellGroupData[{Cell["h", "Section"], Cell["n1", "Text"], Cell["a", "Text"]},
+				Dynamic[CurrentValue[EvaluationNotebook[], {TaggingRules, "Openers", "NotesSection"}, Closed]]]]}],
+			Notebook[{Cell[CellGroupData[{Cell["h", "Section"], Cell["n1 ours", "Text"], Cell["a", "Text"]},
+				Dynamic[CurrentValue[EvaluationNotebook[], {TaggingRules, "Openers", "NotesSection"}, Closed]]]]}],
+			Notebook[{Cell[CellGroupData[{Cell["h", "Section"], Cell["n1", "Text"], Cell["a theirs", "Text"]},
+				Dynamic[CurrentValue[EvaluationNotebook[], {TaggingRules, "Openers", "NotesSection"}, Closed]]]]}]
+		];
 		{rBad1, cBad1} = runMerge3[
 			Notebook[{Cell[CellGroupData[{Cell["a", "Text"]}, Open]]}],
 			Notebook[{Cell[CellGroupData[{Cell["a", "Text"]}, Open]]}],
@@ -257,9 +402,10 @@ VerificationTest[
 			Notebook[{Cell[CellGroupData[{Cell["a", "Text"]}, Open]]}],
 			Notebook[{Cell[CellGroupData[{Cell["a", "Text"]}, Rule[a, b]]]}]
 		];
-		{rOk, Last[cOk], rBad1, cBad1, rBad2, cBad2}
+		{rOk, Last[cOk], rDyn, Replace[cDyn, HoldComplete[_, g_] :> (HoldComplete @@ g) === dynState],
+			rBad1, cBad1, rBad2, cBad2}
 	],
-	{"MERGED", {Closed, {1}}, $Failed, None, $Failed, None},
+	{"MERGED", {Closed, {1}}, "MERGED", True, $Failed, None, $Failed, None},
 	TestID -> "notebook-merge3-validates-patched-groups"
 ]
 
