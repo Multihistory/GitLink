@@ -11,7 +11,10 @@
    (or WolframKernel -script scripts/test.wls ...). Exits with 1 if a test fails, if a test file can't be read to the
    end (e.g., for a syntax error), or if GitLink could not be loaded.
    If the environment variable GITLINK_TEST_PASSED_FILE is set, it also writes that file when all the tests pass, so
-   that CI doesn't depend on the exit status alone, which old versions of wolframscript may not pass on. *)
+   that CI doesn't depend on the exit status alone, which old versions of wolframscript may not pass on.
+   tests/ResetRepo.wl compares GitResetRepo with git reset where git 2.24 or later is installed (some of the comparisons
+   need 2.32), and skips the comparisons otherwise. If GITLINK_TEST_REQUIRE_GIT is 1, a missing or older git fails a
+   test instead (CI sets it for the tests in Wolfram 15.0, whose image it installs git in). *)
 
 $repoRoot = ParentDirectory[DirectoryName[$InputFileName]];
 (* wolframscript passes the script name first. WolframKernel -script leaves $ScriptCommandLine empty, and the

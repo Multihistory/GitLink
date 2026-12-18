@@ -1030,7 +1030,7 @@ VerificationTest[
 
 
 (* ::Text:: *)
-(*Where git 2.24 or later is installed (the Wolfram Engine images that CI tests in may not have git), these tests make repos with git, and compare what git reset does to one copy with what GitResetRepo does to another. (git reset ends a sequence of cherry-picks since git 2.24.)*)
+(*Where git 2.24 or later is installed, these tests make repos with git, and compare what git reset does to one copy with what GitResetRepo does to another. (git reset ends a sequence of cherry-picks since git 2.24.) The Wolfram Engine images that CI tests in have no git, so CI installs it for the tests in 15.0, and sets GITLINK_TEST_REQUIRE_GIT there, so that they fail without it.*)
 
 
 (* {major, minor} of git --version, or None *)
@@ -1043,6 +1043,20 @@ $rrGitInstalled = MatchQ[$rrGitVersion, {major_, minor_} /; major > 2 || major =
 (* git sparse-checkout (git 2.25), and its sparse index (git 2.32) *)
 rrGitAtLeast[version_List] := $rrGitInstalled && Order[$rrGitVersion, version] < 1;
 If[!$rrGitInstalled, Print["git 2.24 or later is not installed (", $rrGitVersion, "): the comparisons with git reset are skipped."]];
+
+
+(* So that the comparisons can't stop running unnoticed where they are to run (as in CI), GITLINK_TEST_REQUIRE_GIT
+   requires git, at a version that runs all of them. *)
+If[Environment["GITLINK_TEST_REQUIRE_GIT"] === "1",
+	VerificationTest[
+		{$rrGitVersion, rrGitAtLeast[{2, 32}]}
+		,
+		{_, True}
+		,
+		SameTest -> MatchQ,
+		TestID -> "reset-repo-GitRequired"
+	]
+]
 
 rrGit[dir_String, args__String] := RunProcess[{"git", "-c", "core.editor=true", "-C", dir, args}];
 (* a git command which is to succeed *)

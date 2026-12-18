@@ -293,9 +293,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # (The same image as WOLFRAM_SDK_IMAGE, which the matrix can't refer to.)
+          # (The same image as WOLFRAM_SDK_IMAGE, which the matrix can't refer to.) The images have no git, which the
+          # comparisons of GitResetRepo with git reset in tests/ResetRepo.wl need (2.32 or later), so the test installs
+          # it in this one, whose Ubuntu 24.04 has git 2.43, and requires it. (The Ubuntu 18.04 of the older images has
+          # git 2.17, which is too old.)
           - wolfram: "15.0"
             image: wolframresearch/wolframengine:15.0@sha256:3ac08d6aaa33e6dccdda38d14cf8a7e5c22cc84d037a1a7562900914a487ef65
+            git: true
           - wolfram: "12.3.0"
             image: wolframresearch/wolframengine:12.3.0@sha256:55ce7644a52be4ff654a15959c186f421a64c48b3d11e62de054a42c23113255
           # The last release of 12.1, the oldest version GitLink supports. (There's no 12.1.0 image, and the image's
@@ -334,16 +338,26 @@ jobs:
         env:
           WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
         # The Wolfram Engine image runs with docker run rather than as the job's container, because the actions can't
-        # run in the older images (their glibc is too old for the actions' Node.js). The activation keys are passed by
-        # name, so they don't appear on the command line. The paclet is installed as GitLink.paclet, the name of the
-        # copy for releases/latest/download/GitLink.paclet. test.wls writes build/tests-passed only if every test
-        # passed, which is checked as well as the exit status, in case an old wolframscript doesn't pass that on.
+        # run in the older images (their glibc is too old for the actions' Node.js). The activation keys are passed to
+        # docker by name, so they aren't on its command line, and GitHub masks them in the logs. (Inside the throwaway
+        # container, activate-wolfram-engine.sh gives a key to WolframKernel -activate as an argument.) The paclet is
+        # installed as GitLink.paclet, the name of the copy for releases/latest/download/GitLink.paclet. test.wls
+        # writes build/tests-passed only if every test passed, which is checked as well as the exit status, in case an
+        # old wolframscript doesn't pass that on.
         run: |
           cp build/paclet/GitLink-*.paclet build/GitLink.paclet
           rm -f build/tests-passed
+          if [[ "${{ matrix.git }}" == true ]]; then
+            install_git="apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git >/dev/null && git --version && "
+            require_git=1
+          else
+            install_git=""
+            require_git=0
+          fi
           docker run --rm --user root -e WOLFRAM_ACTIVATION_KEYS -e GITLINK_TEST_PASSED_FILE=/work/build/tests-passed \
-            -v "${PWD}:/work" -w /work --entrypoint /bin/bash "${{ matrix.image }}" \
-            -c "scripts/activate-wolfram-engine.sh && wolframscript -file scripts/test.wls build/GitLink.paclet"
+            -e GITLINK_TEST_REQUIRE_GIT="${require_git}" -v "${PWD}:/work" -w /work --entrypoint /bin/bash \
+            "${{ matrix.image }}" \
+            -c "${install_git}scripts/activate-wolfram-engine.sh && wolframscript -file scripts/test.wls build/GitLink.paclet"
           if [ ! -f build/tests-passed ]; then
             echo "::error::The tests didn't report that they all passed."
             exit 1

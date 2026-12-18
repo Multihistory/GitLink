@@ -83,6 +83,11 @@ macOS, for example:
 `test.wls` also fails a test file that can't be read to the end, such as one with a syntax error, which Wolfram 12's
 `TestReport` doesn't count as a failure. Before it runs the tests, it checks that it does so in the kernel it runs in.
 
+`tests/ResetRepo.wl` compares GitResetRepo with `git reset` where git 2.24 or later is installed (some comparisons need
+2.32 or later), and skips the comparisons otherwise. With `GITLINK_TEST_REQUIRE_GIT=1` in the environment, a missing or
+older git fails a test instead. CI installs git for the tests in Wolfram 15.0, and sets this, so that the comparisons
+can't stop running unnoticed.
+
 The code that expands 8.3 short names in the paths given to GitAdd and GitReset on Windows
 ([src/classes/WindowsPaths.cpp](src/classes/WindowsPaths.cpp)) is only tested with a mock by the kernel tests, so it
 has a test program of its own, which CI runs on Windows: configure with `-DGITLINK_BUILD_TESTS=ON`, then build and run
