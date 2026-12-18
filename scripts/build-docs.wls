@@ -45,14 +45,30 @@ Print["Built in ", Round[$time], " s: ", $counts];
 If[$counts["Failed"] =!= 0, fail["pages failed to build: ",
   Keys[Select[$result["ProcessedFiles"], !MatchQ[#, _Success] &]]]];
 
-(* Check the built pages *)
-
 $english = FileNameJoin[{$built, "GitLink", "Documentation", "English"}];
 $pages = FileNames["*.nb", $english, Infinity];
 If[$pages === {}, fail["no pages were built"]];
+
+(* The label at the top left of each page has a LightDarkSwitched color, which Wolfram 14.2 introduced: earlier
+   versions show an error box instead of the label. Give it the plain (light mode) color, which also reads well in dark
+   mode. The page is parsed without being evaluated, and written only if evaluating it changes nothing else. *)
+heldNotebook[file_] := Replace[
+  Cases[ToExpression[ReadString[file], InputForm, HoldComplete], n_Notebook :> HoldComplete[n]],
+  {{held_} :> held, _ :> fail["could not read ", file]}];
+Scan[
+  Function[page, Module[{held = heldNotebook[page], fixed, notebook},
+    If[!FreeQ[held, LightDarkSwitched],
+      fixed = held /. HoldPattern[LightDarkSwitched][color_, ___] :> color;
+      notebook = ReleaseHold[fixed];
+      If[(HoldComplete @@ {notebook}) =!= fixed || Export[page, notebook, "NB"] =!= page ||
+          heldNotebook[page] =!= fixed,
+        fail["could not replace the LightDarkSwitched colors of ", page]]]]],
+  $pages];
+
+(* Check the built pages *)
+
 If[FileNames["*", FileNameJoin[{$english, "SearchIndex"}], Infinity] === {}, fail["no search index was built"]];
-(* Wolfram 12 can't read the search index of 13 and later, but makes its own from the older index in Index, when it
-   asks to on the first search. *)
+(* Wolfram 12 can't read this search index, but makes its own from the older index in Index on its first search. *)
 If[FileNames["*", FileNameJoin[{$english, "Index"}], Infinity] === {},
   warn["no legacy index (Index) was built, so Wolfram 12 can't search the pages"]];
 builtQ[kind_, name_] := FileExistsQ[FileNameJoin[{$english,
@@ -63,6 +79,8 @@ $problems = 0;
 Do[
   Module[{text = ReadString[page], name = FileNameDrop[page, FileNameDepth[$english]]},
     If[StringContainsQ[text, "XXXX"], $problems++; Print["ERROR: ", name, " has a placeholder (XXXX)"]];
+    If[StringContainsQ[text, "LightDarkSwitched"],
+      $problems++; Print["ERROR: ", name, " has LightDarkSwitched, which Wolfram 14.1 and earlier don't have"]];
     Scan[
       Replace[#, {
         {"GitLink", kind_, target_} :> Which[

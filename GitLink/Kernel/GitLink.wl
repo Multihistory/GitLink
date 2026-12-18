@@ -178,8 +178,8 @@ GitPush::usage = "GitPush[repo, remote, refspec] pushes the references given by 
 succeeds and False otherwise.";
 
 GitCherryPick::usage = "GitCherryPick[repo, commit, branch] applies the changes made by commit to the working tree \
-and index of repo, without committing them, and gives True if it succeeds and False otherwise. The argument branch \
-is not used.\n\
+and index of repo, without committing them, and gives True, also when some of them conflict and are left to resolve, \
+or False if it fails. The argument branch is not used.\n\
 GitCherryPick[repo, commit, onto, branch] creates a commit with the changes made by commit, and its message and \
 author, whose parent is onto, points the branch branch to it, and returns it as a GitObject.";
 

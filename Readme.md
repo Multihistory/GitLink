@@ -23,7 +23,7 @@ And all versions can be uninstalled using the command:
 
 ### Using GitLink
 
-The paclet includes GitLink's documentation: reference pages for most GitLink functions, and guide pages that list them, starting with the Git Interfaces guide. Search the Documentation Center for a function's name, or evaluate `?GitOpen` (or `?` with another GitLink function) after loading GitLink to see how to use it, with a link to its page. Wolfram 12 can't read the paclet's search index, which is made with a newer version, so the first search there offers to index GitLink's pages again (see [CHANGELOG.md](CHANGELOG.md)).
+The paclet includes GitLink's documentation: reference pages for most GitLink functions, and guide pages that list them, starting with the Git Interfaces guide. Search the Documentation Center for a function's name, or evaluate `?GitOpen` (or `?` with another GitLink function) after loading GitLink to see how to use it, with a link to its page. Wolfram 12 can't read the paclet's search index, which is made with a newer version, so its first search makes its own, and shows a dialog while it does (see [CHANGELOG.md](CHANGELOG.md)).
 
 To start, load the GitLink package, and try opening a repository and enumerating the tip of its master branch.
 
