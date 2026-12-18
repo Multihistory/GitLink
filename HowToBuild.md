@@ -12,7 +12,9 @@ Linux-x86-64 and Windows-x86-64), tests it, packs the paclet, and publishes a re
   [Wolfram Engine](https://www.wolfram.com/engine/)), for the LibraryLink and MathLink headers. CMake finds it in the
   usual places, or pass `-DWOLFRAM_INSTALLATION=<installation>` (such as `/Applications/Wolfram.app/Contents`).
   To build without one, `scripts/get-wolfram-sdk.sh <SystemID> <directory>` extracts the needed files from the Wolfram
-  Engine download, and then pass that directory as `WOLFRAM_INSTALLATION`.
+  Engine download, and then pass that directory as `WOLFRAM_INSTALLATION`. On macOS and Windows, it first checks the
+  download against the SHA-256 that the script pins for the Wolfram Engine version (15.0 by default), and its code
+  signature (see [Updating the Wolfram Engine](#updating-the-wolfram-engine)).
 * CMake 3.16 or later (3.23 or later to build the dependencies on macOS), and a C++17 compiler: Xcode on macOS, GCC
   on Linux, or Visual Studio on Windows.
 * Perl and `curl` to build the dependencies (on Windows, Strawberry Perl, and Git Bash).
@@ -88,3 +90,42 @@ Change the versions and SHA-256 hashes at the top of [scripts/build-deps.sh](scr
 README.md, the license files, and the notices that `scripts/collect-notices.sh` collects from the sources.
 `build-deps.sh` stops if they don't match the sources. CI caches the built dependencies by the hash of those files,
 so it rebuilds them.
+
+#### Updating the Wolfram Engine
+
+CI takes the LibraryLink and MathLink headers and libraries from Wolfram Engine `WOLFRAM_SDK_VERSION` (set in
+[ci.yml](.github/workflows/ci.yml)): on Linux from the Docker image `WOLFRAM_SDK_IMAGE`, which is pinned by digest, and
+on macOS and Windows from the Wolfram Engine downloads, which `scripts/get-wolfram-sdk.sh` checks against the SHA-256 it
+pins for each version and platform. It stops if a download doesn't match, or if no SHA-256 is pinned for the version.
+Wolfram doesn't publish SHA-256 hashes of these files, so to add a version:
+
+1. Download the two files from the URL that `get-wolfram-sdk.sh` uses, and compute their SHA-256:
+
+       url='https://account.wolfram.com/dl/WolframEngine?downloadManager=false&includesDocumentation=false'
+       curl -fL -o WolframEngine.dmg "${url}&version=<version>&platform=Mac"
+       curl -fL -o WolframEngine.zip "${url}&version=<version>&platform=Windows"
+       shasum -a 256 WolframEngine.dmg WolframEngine.zip
+
+2. Check them. The .dmg's SHA-256 should be the one in Homebrew's
+   [wolfram-engine cask](https://github.com/Homebrew/homebrew-cask/blob/main/Casks/w/wolfram-engine.rb) for that
+   version (whose history has the older versions), which downloads the same file from another URL. Mount the .dmg
+   (`hdiutil attach -readonly -nobrowse -mountpoint <directory> WolframEngine.dmg`) and check that the app the files
+   come from is signed by Wolfram Research:
+
+       codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "D2Y8ST33G6"' \
+         "<directory>/Wolfram Engine.app/Contents/Resources/Wolfram Player.app"
+
+   Nobody else publishes the SHA-256 of the .zip (winget's is of a different file), so check on Windows that the
+   `setup.exe` in it is signed by Wolfram Research: in PowerShell, `Get-AuthenticodeSignature setup.exe` should show
+   the status `Valid`, and `(Get-AuthenticodeSignature setup.exe).SignerCertificate.Subject` should name Wolfram
+   Research, Inc. (`get-wolfram-sdk.sh` checks these signatures too, but they're no substitute for the SHA-256: they
+   don't pin which build you get, and the setup-*.bin files that hold most of the Windows installation aren't signed.)
+3. Add the two hashes to `pinnedSHA256` in `scripts/get-wolfram-sdk.sh`, and in ci.yml, set `WOLFRAM_SDK_VERSION` to
+   the version and `WOLFRAM_SDK_IMAGE` to its image (`wolframresearch/wolframengine:<version>@sha256:<digest>`). CI's
+   cache of the SDK is keyed by the script, the version and (on Linux) the image, so CI then gets the new SDK.
+
+If a pinned SHA-256 stops matching, Wolfram has replaced the file (or someone has tampered with it): check the new file
+in the same way before you change the hash. To build locally with a version that has no SHA-256 in the script, give the
+SHA-256 of the download you checked in `WOLFRAM_SDK_SHA256`, as in
+`WOLFRAM_SDK_SHA256=<SHA-256> scripts/get-wolfram-sdk.sh MacOSX-ARM64 build/wolfram-sdk/MacOSX-ARM64 14.3`. It can't
+replace a SHA-256 that the script pins.
