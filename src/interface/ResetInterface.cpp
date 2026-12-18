@@ -19,10 +19,12 @@
 #include "Message.h"
 #include "MLHelper.h"
 
-// The names of messages that only GitResetRepo has: GitResetRepo::unmerged and GitResetRepo::sparse. (It also has its
-// own noindex and cantwriteindex messages, which unlike General's show the detail that it gives them.)
+// The names of messages that only GitResetRepo has: GitResetRepo::unmerged, GitResetRepo::sparse and
+// GitResetRepo::notuptodate. (It also has its own noindex and cantwriteindex messages, which unlike General's show the
+// detail that it gives them.)
 static const char* UnmergedMessage = "unmerged";
 static const char* SparseMessage = "sparse";
+static const char* NotUpToDateMessage = "notuptodate";
 
 namespace
 {
@@ -174,6 +176,109 @@ namespace
 		return sparse != 0;
 	}
 
+	/// For a hard reset to the tree, the path of a file with changes which the reset would overwrite or remove, though
+	/// its index entry is marked as assume-unchanged (git update-index --assume-unchanged), or an empty string if there
+	/// is none. git reset --hard trusts that mark only for the files that the target has as the index has them, which
+	/// it overwrites and which keep the mark, and refuses to change a file whose entry it doesn't trust and which has
+	/// changes (unpack-trees' oneway_merge and verify_uptodate). libgit2's forced checkout would overwrite or remove
+	/// such a file, and its diff hides changes to it. So this diffs the working tree with a copy of those entries that
+	/// has neither the mark nor the times and sizes of the files, so that each file's content is compared. A file
+	/// which is missing is not a change, as in git, but a directory in its place is. kept gets the paths of the entries
+	/// which keep the mark.
+	std::string changedAssumeUnchangedFile(git_repository* repo, git_index* index, git_tree* tree,
+		std::vector<std::string>& kept)
+	{
+		kept.clear();
+		if (git_repository_workdir(repo) == NULL)
+			return std::string();
+		std::vector<std::string> paths;
+		git_index* entries = NULL;
+		for (size_t i = 0; i < git_index_entrycount(index); i++)
+		{
+			const git_index_entry* entry = git_index_get_byindex(index, i);
+			// git leaves conflicts and submodules alone here
+			if ((entry->flags & GIT_INDEX_ENTRY_VALID) == 0 || git_index_entry_is_conflict(entry) ||
+				entry->mode == GIT_FILEMODE_COMMIT)
+				continue;
+			git_tree_entry* treeEntry = NULL;
+			const bool unchanged = (git_tree_entry_bypath(&treeEntry, tree, entry->path) == 0 &&
+				git_tree_entry_filemode(treeEntry) == (git_filemode_t) entry->mode &&
+				git_oid_equal(git_tree_entry_id(treeEntry), &entry->id));
+			git_tree_entry_free(treeEntry);
+			if (unchanged)
+			{
+				kept.push_back(entry->path);
+				continue;
+			}
+			git_index_entry copy = *entry;
+			copy.flags &= ~GIT_INDEX_ENTRY_VALID;
+			memset(&copy.ctime, 0, sizeof(copy.ctime));
+			memset(&copy.mtime, 0, sizeof(copy.mtime));
+			copy.file_size = 0;
+			if ((entries == NULL && git_index_new(&entries) != 0) || git_index_add(entries, &copy) != 0)
+			{
+				// if in doubt, refuse
+				git_index_free(entries);
+				git_error_clear();
+				return entry->path;
+			}
+			paths.push_back(entry->path);
+		}
+
+		std::string changed;
+		if (!paths.empty())
+		{
+			std::vector<char*> pathspec;
+			for (std::string& path : paths)
+				pathspec.push_back(&path[0]);
+			git_diff_options opts;
+			git_diff_options_init(&opts, GIT_DIFF_OPTIONS_VERSION);
+			opts.flags = GIT_DIFF_DISABLE_PATHSPEC_MATCH | GIT_DIFF_INCLUDE_TYPECHANGE | GIT_DIFF_INCLUDE_UNREADABLE;
+			opts.pathspec.strings = pathspec.data();
+			opts.pathspec.count = pathspec.size();
+			git_diff* diff = NULL;
+			if (git_diff_index_to_workdir(&diff, repo, entries, &opts) != 0)
+				changed = paths.front();
+			for (size_t i = 0; diff != NULL && changed.empty() && i < git_diff_num_deltas(diff); i++)
+			{
+				const git_diff_delta* delta = git_diff_get_delta(diff, i);
+				if (delta->status != GIT_DELTA_UNMODIFIED && (delta->status != GIT_DELTA_DELETED ||
+						GitLinkRepository::pathExists(git_repository_workdir(repo) + std::string(delta->old_file.path))))
+					changed = delta->old_file.path;
+			}
+			git_diff_free(diff);
+		}
+		git_index_free(entries);
+		git_error_clear();
+		return changed;
+	}
+
+	/// Clears the assume-unchanged marks of the index's entries (in memory), as libgit2's checkout trusts them where git
+	/// reset --hard doesn't: its diff of the baseline index with the target takes an entry with the mark for the
+	/// target's, so a file that has no changes wouldn't be updated to the target. (changedAssumeUnchangedFile has
+	/// checked that the files which the reset changes have no changes.) Returns 0, or a libgit2 error.
+	int clearAssumeUnchanged(git_index* index)
+	{
+		std::vector<std::string> paths;
+		for (size_t i = 0; i < git_index_entrycount(index); i++)
+		{
+			const git_index_entry* entry = git_index_get_byindex(index, i);
+			if ((entry->flags & GIT_INDEX_ENTRY_VALID) != 0 && !git_index_entry_is_conflict(entry))
+				paths.push_back(entry->path);
+		}
+		for (const std::string& path : paths)
+		{
+			const git_index_entry* entry = git_index_get_bypath(index, path.c_str(), 0);
+			if (entry == NULL)
+				continue;
+			git_index_entry unmarked = *entry;
+			unmarked.flags &= ~GIT_INDEX_ENTRY_VALID;
+			if (int err = git_index_add(index, &unmarked))
+				return err;
+		}
+		return 0;
+	}
+
 	/// The tree of the commit, or of none (an unborn HEAD) the empty tree. Returns 0, or a libgit2 error.
 	int targetTree(git_repository* repo, GitLinkCommit* commit, git_tree** tree)
 	{
@@ -225,10 +330,13 @@ EXTERN_C DLLEXPORT int GitResetRepo(WolframLibraryData libData, MLINK lnk)
 	const bool bare = git_repository_is_bare(lgRepo);
 	// git takes @ for HEAD
 	const std::string rev = (strcmp(revArg, "@") == 0) ? "HEAD" : revArg.str();
+	// A NUL ends the C string that libgit2 gets, so that "HEAD\0x" would be taken for HEAD.
+	const bool revHasNul = (strlen(revArg) != (size_t) revArg.length());
 	const char* err = NULL;
 	std::string errParam;
 	git_index* index = NULL;
 	git_tree* tree = NULL;
+	std::vector<std::string> keptAssumeUnchanged;
 
 	git_error_clear();
 	git_oid oldHead;
@@ -239,7 +347,7 @@ EXTERN_C DLLEXPORT int GitResetRepo(WolframLibraryData libData, MLINK lnk)
 	const bool unborn = (rev == "HEAD" && !headHasCommit);
 	GitLinkCommit target(repo, unborn ? "HEAD" : rev.c_str());
 
-	if (!unborn && !target.isValid())
+	if (revHasNul || (!unborn && !target.isValid()))
 		err = Message::BadCommitish;
 	// git refuses a mixed reset in a bare repo, and a hard one outside of a working tree
 	else if (mode != ResetSoft && bare)
@@ -273,6 +381,9 @@ EXTERN_C DLLEXPORT int GitResetRepo(WolframLibraryData libData, MLINK lnk)
 		err = Message::CantWriteIndex;
 		errParam = std::string("the index is locked: ") + git_index_path(index) + ".lock exists";
 	}
+	// git reset --hard refuses to lose changes to files marked as assume-unchanged (see changedAssumeUnchangedFile)
+	else if (mode == ResetHard && !(errParam = changedAssumeUnchangedFile(lgRepo, index, tree, keptAssumeUnchanged)).empty())
+		err = NotUpToDateMessage;
 
 	if (err == NULL && mode == ResetHard)
 	{
@@ -286,7 +397,7 @@ EXTERN_C DLLEXPORT int GitResetRepo(WolframLibraryData libData, MLINK lnk)
 		opts.baseline_index = index;
 		const std::vector<std::string> removedSubmodules = keepSubmoduleWorkingTrees(lgRepo, index, tree);
 		git_error_clear();
-		if (git_checkout_tree(lgRepo, (git_object*) tree, &opts) != 0)
+		if (clearAssumeUnchanged(index) != 0 || git_checkout_tree(lgRepo, (git_object*) tree, &opts) != 0)
 		{
 			err = Message::CheckoutFailed;
 			errParam = gitErrorMessage("the files could not be checked out");
@@ -300,9 +411,21 @@ EXTERN_C DLLEXPORT int GitResetRepo(WolframLibraryData libData, MLINK lnk)
 	if (err == NULL && mode != ResetSoft)
 	{
 		// The index becomes the target's tree. Unchanged entries keep their file times, as do the files that a hard
-		// reset checked out.
+		// reset checked out, and their assume-unchanged marks, except that a hard reset took those away for the
+		// checkout (see clearAssumeUnchanged): as in git, they get them back.
 		git_error_clear();
-		if (git_index_read_tree(index, tree) != 0 || git_index_write(index) != 0)
+		bool readTree = (git_index_read_tree(index, tree) == 0);
+		for (size_t i = 0; readTree && i < keptAssumeUnchanged.size(); i++)
+		{
+			const git_index_entry* entry = git_index_get_bypath(index, keptAssumeUnchanged[i].c_str(), 0);
+			if (entry != NULL && (entry->flags & GIT_INDEX_ENTRY_VALID) == 0)
+			{
+				git_index_entry marked = *entry;
+				marked.flags |= GIT_INDEX_ENTRY_VALID;
+				readTree = (git_index_add(index, &marked) == 0);
+			}
+		}
+		if (!readTree || git_index_write(index) != 0)
 		{
 			err = Message::CantWriteIndex;
 			errParam = gitErrorMessage("the index could not be written");

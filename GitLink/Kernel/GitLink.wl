@@ -211,8 +211,9 @@ it reset.\nGitReset[repo, {path1, path2, ...}] resets several paths.\nGitReset[r
 
 GitResetRepo::usage = "GitResetRepo[repo, ref] moves the branch which HEAD is on in repo, or a detached HEAD, to the \
 commit ref, a branch, tag, SHA or other revision, or a GitObject, resets the index to match it, and returns the commit \
-as a GitObject.\nGitResetRepo[repo, ref, mode] moves the branch to ref, and resets the index with mode \"Mixed\", the \
-index and the working tree with \"Hard\", or neither with \"Soft\", as git reset --mixed, --hard or --soft does.";
+as a GitObject, or None if ref is \"HEAD\" and HEAD has no commit yet.\nGitResetRepo[repo, ref, mode] moves the \
+branch to ref, and resets the index with mode \"Mixed\", the index and the working tree with \"Hard\", or neither \
+with \"Soft\", as git reset --mixed, --hard or --soft does.";
 
 GitCreateBranch::usage = "GitCreateBranch[repo, branch] creates a local branch named branch at the HEAD commit of \
 repo, and gives True if it succeeds and False otherwise.\n\
@@ -1164,7 +1165,8 @@ GitResetRepo[repo_GitRepo, ref:(_String|_GitObject), mode_:"Mixed"] :=
 	With[{modeName = If[StringQ[mode], SelectFirst[{"Soft", "Mixed", "Hard"}, ToLowerCase[#] === ToLowerCase[mode]&], None]},
 		If[StringQ[modeName],
 			GL`GitResetRepo[repo["GitDirectory"], Replace[ref, obj_GitObject :> GitSHA[obj]], modeName],
-			Message[GitResetRepo::badmode, mode]; $Failed]
+			(* in InputForm, so that "", " hard" and the symbol Hard can be told apart from "Hard" *)
+			Message[GitResetRepo::badmode, InputForm[mode]]; $Failed]
 	];
 GitResetRepo[___] := (Message[GitResetRepo::invalidarguments]; $Failed)
 

@@ -79,6 +79,39 @@ rrSetSkipWorktree[paths_List] :=
 		Close[stream];
 	];
 
+(* Sets the assume-unchanged bit of the index entries of the files, as git update-index --assume-unchanged does: the high
+   bit of their flags, in an index of version 2, as libgit2 writes it. The checksum is left as zeros, as above. *)
+rrSetAssumeUnchanged[paths_List] :=
+	Module[{bytes = BinaryReadList[rrGitFile["index"]], position = 13, flags, length, stream},
+		If[bytes[[1 ;; 8]] =!= Join[ToCharacterCode["DIRC"], {0, 0, 0, 2}], Return[$Failed]];
+		Do[
+			flags = FromDigits[bytes[[position + 60 ;; position + 61]], 256];
+			length = BitAnd[flags, 16^^FFF];
+			If[MemberQ[paths, FromCharacterCode[bytes[[position + 62 ;; position + 61 + length]], "UTF-8"]],
+				bytes[[position + 60 ;; position + 61]] = IntegerDigits[BitOr[flags, 16^^8000], 256, 2]];
+			position += BitAnd[62 + length + 8, -8],
+			{FromDigits[bytes[[9 ;; 12]], 256]}];
+		bytes[[-20 ;;]] = ConstantArray[0, 20];
+		stream = OpenWrite[rrGitFile["index"], BinaryFormat -> True];
+		BinaryWrite[stream, bytes];
+		Close[stream];
+	];
+
+(* The paths of the index entries that have the assume-unchanged bit, in an index of version 2 or 3 *)
+rrAssumeUnchanged[] :=
+	Module[{bytes = BinaryReadList[rrGitFile["index"]], position = 13, flags, length, start, paths = {}},
+		Do[
+			flags = FromDigits[bytes[[position + 60 ;; position + 61]], 256];
+			length = BitAnd[flags, 16^^FFF];
+			(* entries with extended flags have two more bytes of flags *)
+			start = If[BitAnd[flags, 16^^4000] != 0, 64, 62];
+			If[BitAnd[flags, 16^^8000] != 0,
+				AppendTo[paths, FromCharacterCode[bytes[[position + start ;; position + start + length - 1]], "UTF-8"]]];
+			position += BitAnd[start + length + 8, -8],
+			{FromDigits[bytes[[9 ;; 12]], 256]}];
+		paths
+	];
+
 (* The entries of the reflog of a ref in a git directory, as {old SHA, new SHA, message} *)
 rrReflogOf[gitDirectory_String, ref_String] :=
 	With[{file = FileNameJoin[Join[{gitDirectory, "logs"}, StringSplit[ref, "/"]]]},
@@ -826,6 +859,83 @@ VerificationTest[
 ]
 
 
+(* A file marked as assume-unchanged (git update-index --assume-unchanged) can have changes that git doesn't look for.
+   git reset --hard overwrites them where the target has the file as the index has it, but otherwise refuses to change
+   the file, and so does a "Hard" GitResetRepo, which then changes nothing. Here b.txt has changes, and c.txt is
+   unchanged (a "Mixed" reset doesn't touch the working tree, and doesn't look). *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2, index},
+			{c1, c2} = rrTwoCommits[];
+			rrSetAssumeUnchanged[{"b.txt", "c.txt"}];
+			index = BinaryReadList[rrGitFile["index"]];
+			{
+				rrMessageTexts[GitResetRepo[$Repo, c1, "Hard"]],
+				ToGitObject[$Repo, "HEAD"] === c2,
+				rrGitFilesExist[{"ORIG_HEAD"}],
+				BinaryReadList[rrGitFile["index"]] === index,
+				rrReadFile /@ {"a.txt", "b.txt", "c.txt"},
+				(* the target has b.txt and c.txt as the index has them, so they are reset, and keep the bit *)
+				GitResetRepo[$Repo, "HEAD", "Hard"] === c2,
+				rrReadFile /@ {"a.txt", "b.txt", "c.txt"},
+				rrAssumeUnchanged[],
+				(* now that they have no changes, the target can change them *)
+				GitResetRepo[$Repo, c1, "Hard"] === c1,
+				rrReadFile /@ {"a.txt", "b.txt", "c.txt"},
+				rrAssumeUnchanged[],
+				rrStatus[]
+			}
+		]]
+	,
+	{
+		{{"notuptodate", "The \"Hard\" reset was not done, as it would overwrite changes to \"b.txt\", a file marked as " <>
+			"assume-unchanged (git reset --hard refuses this too). Clear the mark with 'git update-index " <>
+			"--no-assume-unchanged' to see the changes, and commit or discard them first."}},
+		True, {False}, True, {"a-staged", "b-unstaged", "c2"},
+		True, {"a2", "b2", "c2"}, {"b.txt", "c.txt"},
+		True, {"a1", "b1", None}, {}, <||>
+	}
+	,
+	{GitResetRepo::notuptodate}
+	,
+	TestID -> "reset-repo-AssumeUnchanged"
+]
+
+
+(* A file marked as assume-unchanged which is missing has no changes to lose, as in git, but a directory in its place
+   does *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2, refused},
+			{c1, c2} = rrTwoCommits[];
+			rrSetAssumeUnchanged[{"b.txt", "c.txt"}];
+			DeleteFile[rrFile["b.txt"]];
+			DeleteFile[rrFile["c.txt"]];
+			CreateDirectory[rrFile["c.txt"]];
+			rrPutFile["c.txt", "d.txt", "d"];
+			refused = {rrMessageTexts[GitResetRepo[$Repo, c1, "Hard"]], ToGitObject[$Repo, "HEAD"] === c2,
+				rrReadFile["c.txt", "d.txt"]};
+			DeleteDirectory[rrFile["c.txt"], DeleteContents -> True];
+			{
+				refused,
+				GitResetRepo[$Repo, c1, "Hard"] === c1,
+				rrReadFile /@ {"a.txt", "b.txt", "c.txt"},
+				rrStatus[]
+			}
+		]]
+	,
+	{
+		{{{"notuptodate", _String?(StringContainsQ["\"c.txt\""])}}, True, "d"},
+		True, {"a1", "b1", None}, <||>
+	}
+	,
+	{GitResetRepo::notuptodate}
+	,
+	SameTest -> MatchQ,
+	TestID -> "reset-repo-AssumeUnchangedMissing"
+]
+
+
 (* What isn't a commit, or a mode *)
 VerificationTest[
 	rrWithRepo[
@@ -849,6 +959,47 @@ VerificationTest[
 	{GitResetRepo::badcommitish, GitResetRepo::badcommitish, GitResetRepo::badmode, GitResetRepo::badmode}
 	,
 	TestID -> "reset-repo-BadCommitOrMode"
+]
+
+
+(* A NUL would end the string that libgit2 gets, so "HEAD\0x" isn't taken for HEAD, even on an unborn HEAD *)
+VerificationTest[
+	rrWithRepo[
+		Module[{c1, c2, unborn},
+			{c1, c2} = rrTwoCommits[];
+			unborn = rrWithRepo[rrWriteFile["a.txt", "a"]; GitResetRepo[$Repo, "HEAD" <> FromCharacterCode[0], "Hard"]];
+			{
+				GitResetRepo[$Repo, "HEAD" <> FromCharacterCode[0] <> "x", "Hard"],
+				unborn,
+				ToGitObject[$Repo, "HEAD"] === c2,
+				rrGitFilesExist[{"ORIG_HEAD"}],
+				rrReadFile /@ {"a.txt", "b.txt"}
+			}
+		]]
+	,
+	{$Failed, $Failed, True, {False}, {"a-staged", "b-unstaged"}}
+	,
+	{GitResetRepo::badcommitish, GitResetRepo::badcommitish}
+	,
+	TestID -> "reset-repo-NulInRev"
+]
+
+
+(* The message shows the mode in InputForm, so that a symbol or a string such as "" or " hard" can be told from a mode's
+   name *)
+VerificationTest[
+	rrWithRepo[
+		rrTwoCommits[];
+		Flatten[rrMessageTexts[GitResetRepo[$Repo, "HEAD", #]]& /@ {Hard, " hard"}, 1]]
+	,
+	{
+		{"badmode", "Hard is not a reset mode. Use \"Soft\", \"Mixed\" or \"Hard\"."},
+		{"badmode", "\" hard\" is not a reset mode. Use \"Soft\", \"Mixed\" or \"Hard\"."}
+	}
+	,
+	{GitResetRepo::badmode, GitResetRepo::badmode}
+	,
+	TestID -> "reset-repo-BadModeMessage"
 ]
 
 
@@ -963,6 +1114,14 @@ rrGitRepo["sparse-index", dir_] := (rrGitRepo["sparse", dir]; rrGitDo[dir, "spar
 rrGitRepo["skip-worktree", dir_] := (rrGitRepo["dirty", dir]; rrGitDo[dir, "update-index", "--skip-worktree", "b.txt"]);
 (* a sparse checkout that has no file with the skip-worktree bit (yet) *)
 rrGitRepo["sparse-config", dir_] := (rrGitRepo["dirty", dir]; rrGitDo[dir, "config", "core.sparseCheckout", "true"]);
+(* files marked as assume-unchanged: b.txt, which has changes, and c.txt, which hasn't *)
+rrGitRepo["assume-unchanged", dir_] := (rrGitRepo["dirty", dir]; rrGitDo[dir, "update-index", "--assume-unchanged", "b.txt", "c.txt"]);
+(* files marked as assume-unchanged that have no changes: a.txt (whose change is staged), c.txt, new.txt (which only the
+   index has), and b.txt, which is missing *)
+rrGitRepo["assume-unchanged-clean", dir_] := (
+	rrGitRepo["dirty", dir];
+	rrGitDo[dir, "update-index", "--assume-unchanged", "a.txt", "b.txt", "c.txt", "new.txt"];
+	DeleteFile[FileNameJoin[{dir, "b.txt"}]]);
 
 (* What a reset can change in a repo, as git sees it *)
 $rrOperationFiles = {"MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "MERGE_AUTOSTASH", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
@@ -972,8 +1131,8 @@ rrGitState[dir_String] := <|
 	"HeadRef" -> rrGit[dir, "symbolic-ref", "-q", "HEAD"]["StandardOutput"],
 	"ORIG_HEAD" -> rrGit[dir, "rev-parse", "-q", "--verify", "ORIG_HEAD"]["StandardOutput"],
 	"Branches" -> rrGit[dir, "for-each-ref", "--format=%(refname) %(objectname)"]["StandardOutput"],
-	(* with S for the entries that have the skip-worktree bit *)
-	"Index" -> rrGit[dir, "ls-files", "-s", "-t"]["StandardOutput"],
+	(* with S for the entries that have the skip-worktree bit, and h for those marked as assume-unchanged *)
+	"Index" -> rrGit[dir, "ls-files", "-s", "-v"]["StandardOutput"],
 	"Status" -> rrGit[dir, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignored"]["StandardOutput"],
 	"Files" -> Association[
 		(FileNameDrop[#, FileNameDepth[dir]] -> ReadString[#])& /@
@@ -1065,6 +1224,20 @@ If[$rrGitInstalled,
 		ConstantArray[True, 12]
 		,
 		TestID -> "reset-repo-GitResetRebaseAndDetachedHead"
+	]
+]
+
+
+(* git reset --hard refuses to overwrite the changes to a file marked as assume-unchanged, unless the target has the
+   file as the index has it, and so does GitResetRepo *)
+If[$rrGitInstalled,
+	VerificationTest[
+		Flatten[Table[rrCompareWithGitReset[repo, rev, mode],
+			{repo, {"assume-unchanged", "assume-unchanged-clean"}}, {rev, {"HEAD", "HEAD~1"}}, {mode, {"Soft", "Mixed", "Hard"}}]]
+		,
+		ConstantArray[True, 12]
+		,
+		TestID -> "reset-repo-GitResetAssumeUnchanged"
 	]
 ]
 

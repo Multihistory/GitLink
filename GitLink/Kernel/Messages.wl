@@ -82,6 +82,7 @@ GitMerge::inprogress = "GitMerge can't merge into the branch that is checked out
 (* GitResetRepo *)
 GitResetRepo::badmode = "`1` is not a reset mode. Use \"Soft\", \"Mixed\" or \"Hard\".";
 GitResetRepo::unmerged = "A \"Soft\" reset can't be done in the middle of a merge, or while the index has conflicts. Use \"Mixed\" or \"Hard\" instead, or finish the merge first (e.g., commit it with GitCommit).";
+GitResetRepo::notuptodate = "The \"Hard\" reset was not done, as it would overwrite changes to \"`1`\", a file marked as assume-unchanged (git reset --hard refuses this too). Clear the mark with 'git update-index --no-assume-unchanged' to see the changes, and commit or discard them first.";
 GitResetRepo::sparse = "A \"`1`\" reset can't be done in a sparse checkout (where core.sparseCheckout is true, or index entries have the skip-worktree bit), as GitResetRepo can't keep the skip-worktree bits. Use git reset instead.";
 (* As General::noindex and General::cantwriteindex, with the detail that GitResetRepo gives them *)
 GitResetRepo::noindex = "GitResetRepo failed to read the index with the error \"`1`\".";
