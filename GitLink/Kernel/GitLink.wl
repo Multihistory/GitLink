@@ -148,6 +148,7 @@ Block[{path, libraryDirectories, $LibraryPath = $LibraryPath, libname, libfile},
 		Clear[$globalCredentialsFile];
 
 		GL`GitLibraryInformation = glFunctionLoad[False, "GitLibraryInformation", LinkObject, LinkObject];
+		GL`GitLongPathName = glFunctionLoad[False, "GitLongPathName"];
 
 		GL`GitRepoQ = glFunctionLoad[False, "GitRepoQ"];
 		GL`GitRemoteQ = glFunctionLoad[False, "GitRemoteQ"];
@@ -813,19 +814,29 @@ GitPush[repo_GitRepo, remote_String, branch_String, OptionsPattern[]] :=
    with symbolic links resolved too: those in its directory, and then, for a directory, all of them (a symbolic link
    to the working directory). An absolute path outside the working directory can't match anything, which head
    (GitAdd or GitReset) says. A path which can't be expanded is left alone too, so that the library always gets a
-   string. *)
+   string. On Windows, libgit2 gives the working directory in long form, so a path with 8.3 short names (see
+   windowsLongPath), absolute or relative, is compared in long form. *)
 repoRelativePath[repo_GitRepo, path_String, head_Symbol] :=
-	Module[{workingDirectory = repo["WorkingDirectory"], expanded, resolvedWorkingDirectory, relative},
-		If[!StringQ[workingDirectory] || !absolutePathQ[path], Return[path]];
-		expanded = Quiet[ExpandFileName[path]];
+	Module[{workingDirectory = repo["WorkingDirectory"], target = path, long, expanded, resolvedWorkingDirectory,
+			relative},
+		If[!StringQ[workingDirectory], Return[path]];
+		(* An absolute path which isn't in the working directory even in long form is resolved below in long form. *)
+		If[TrueQ[$shortPathNamesQ],
+			long = windowsLongPath[path, workingDirectory];
+			If[StringQ[long],
+				relative = windowsPathRelativeToDirectory[long, workingDirectory];
+				If[StringQ[relative], Return[relative]];
+				target = long]];
+		If[!absolutePathQ[path], Return[path]];
+		expanded = Quiet[ExpandFileName[target]];
 		If[!StringQ[expanded], Return[path]];
 		relative = pathRelativeToDirectory[expanded, ExpandFileName[workingDirectory]];
 		If[relative === None,
 			resolvedWorkingDirectory = Replace[Quiet[AbsoluteFileName[workingDirectory]],
 				Except[_String] :> ExpandFileName[workingDirectory]];
-			relative = pathRelativeToDirectory[resolveDirectoryLinks[path], resolvedWorkingDirectory];
-			If[relative === None && DirectoryQ[path],
-				relative = Replace[Quiet[AbsoluteFileName[path]], {
+			relative = pathRelativeToDirectory[resolveDirectoryLinks[target], resolvedWorkingDirectory];
+			If[relative === None && DirectoryQ[target],
+				relative = Replace[Quiet[AbsoluteFileName[target]], {
 					resolved_String :> pathRelativeToDirectory[resolved, resolvedWorkingDirectory],
 					_ -> None}]]];
 		If[relative === None,
@@ -862,6 +873,60 @@ resolveDirectoryLinks[path_String] :=
    "~$report.docx" (the lock file of an open Office document) is a file in the repo, like other relative paths. *)
 absolutePathQ[path_String] :=
 	StringMatchQ[path, ("/" | ("~" ~~ ("/" | "\\" | EndOfString)) | "\\\\" | (LetterCharacter ~~ ":" ~~ ("\\" | "/"))) ~~ ___];
+
+(* On Windows, a path can name a directory or file by its 8.3 short name, such as RUNNER~1 for runneradmin (which
+   %TEMP% often has) or PROGRA~1 for Program Files. libgit2 gives the working directory in
+   long form, so a path with short names is compared with it in long form, which the library makes (GitLongPathName
+   gives back the path itself if it can't, and off Windows). The code below handles Windows paths as strings, whatever
+   the platform, so that the tests can check it anywhere, with $shortPathNamesQ set and a mock longPathName. Off
+   Windows, it isn't used. *)
+$shortPathNamesQ = $OperatingSystem === "Windows";
+
+longPathName[path_String] := Replace[Quiet[GL`GitLongPathName[path]], Except[_String] -> path];
+
+(* The absolute path, with its short names expanded, of a path (a relative one being relative to the working
+   directory), or None if it has none, or isn't a Windows path. *)
+windowsLongPath[path_String, workingDirectory_String] :=
+	Module[{absolute = windowsAbsolutePath[path, workingDirectory], long},
+		If[!StringQ[absolute], Return[None]];
+		long = longPathName[absolute];
+		If[StringQ[long] && ToLowerCase[long] =!= ToLowerCase[absolute], long, None]
+	];
+
+(* The absolute form of a Windows path, a relative one being relative to the directory, with backslashes and without
+   "." and ".." components or repeated separators, or None if it has no drive or share. *)
+windowsAbsolutePath[path_String, directory_String] :=
+	Module[{full, root, components},
+		full = StringReplace[
+			Which[
+				StringMatchQ[path, "~" ~~ ("/" | "\\" | EndOfString) ~~ ___], $HomeDirectory <> StringDrop[path, 1],
+				absolutePathQ[path], path,
+				True, directory <> "\\" <> path],
+			"/" -> "\\"];
+		root = First[StringCases[full,
+			StartOfString ~~ r:((LetterCharacter ~~ ":") | ("\\\\" ~~ Except["\\"].. ~~ "\\" ~~ Except["\\"]..)) ~~
+				("\\" | EndOfString) :> r, 1], None];
+		If[root === None, Return[None]];
+		components = Fold[
+			Switch[#2, "" | ".", #1, "..", Drop[#1, -Min[1, Length[#1]]], _, Append[#1, #2]]&,
+			{}, StringSplit[StringDrop[full, StringLength[root]], "\\", All]];
+		StringJoin[root, "\\", StringRiffle[components, "\\"],
+			If[components =!= {} && StringEndsQ[full, "\\"], "\\", ""]]
+	];
+
+(* As pathRelativeToDirectory, for Windows paths: "*" for the directory itself, the path relative to the directory if
+   it is in it, and otherwise None. *)
+windowsPathRelativeToDirectory[path_String, directory_String] :=
+	Module[{prefix = windowsAbsolutePath[directory, directory], trimmed},
+		If[!StringQ[prefix], Return[None]];
+		prefix = StringTrim[prefix, "\\" ~~ EndOfString] <> "\\";
+		trimmed = StringTrim[path, "\\" ~~ EndOfString] <> "\\";
+		Which[
+			ToLowerCase[trimmed] === ToLowerCase[prefix], "*",
+			StringStartsQ[path, prefix, IgnoreCase -> True], StringDrop[path, StringLength[prefix]],
+			True, None
+		]
+	];
 
 
 Options[GitAdd] = {"Force"->False};

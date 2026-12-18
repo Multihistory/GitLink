@@ -78,6 +78,11 @@ macOS, for example:
       /Applications/Wolfram.app/Contents/MacOS/WolframKernel -pwfile ~/Library/Wolfram/Licensing/mathpass \
       -script scripts/test.wls GitLink-x.paclet
 
+The code that expands 8.3 short names in the paths given to GitAdd and GitReset on Windows
+([src/classes/WindowsPaths.cpp](src/classes/WindowsPaths.cpp)) is only tested with a mock by the kernel tests, so it
+has a test program of its own, which CI runs on Windows: configure with `-DGITLINK_BUILD_TESTS=ON`, then build and run
+the `windowsPathsTest` target. (On other systems, it only checks that paths are left alone.)
+
 #### Packing
 
 `scripts/pack-paclet.sh <version>` packs `GitLink` with the libraries in `GitLink/LibraryResources` into

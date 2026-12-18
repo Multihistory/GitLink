@@ -133,6 +133,16 @@ jobs:
       - name: Check library
         run: scripts/check-library.sh "${{ matrix.system-id }}"
 
+      # GitAdd and GitReset expand 8.3 short names in paths with src/classes/WindowsPaths.cpp, which does something only
+      # on Windows, where the kernel tests don't run, so test it by itself there.
+      - name: Test Windows paths
+        if: matrix.system-id == 'Windows-x86-64'
+        run: |
+          fsutil 8dot3name query C: || true
+          cmake -S . -B "build/${{ matrix.system-id }}" -DGITLINK_BUILD_TESTS=ON
+          cmake --build "build/${{ matrix.system-id }}" --target windowsPathsTest
+          "build/${{ matrix.system-id }}/windowsPathsTest.exe"
+
       # Makes sure check-library.sh still rejects deliberately bad libraries (it has the checks that can be tested so).
       - name: Test check-library.sh
         if: matrix.system-id == 'MacOSX-x86-64' || matrix.system-id == 'Linux-x86-64'
