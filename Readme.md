@@ -3,7 +3,7 @@
 GitLink is a package for integrating [git](https://git-scm.com/) functionality into the [Wolfram Language](https://www.wolfram.com/language/). GitLink supports version 12.1 and later of the Wolfram Language, including [Mathematica](https://www.wolfram.com/mathematica/), Wolfram and the [Wolfram Engine](https://www.wolfram.com/engine/), on macOS (11 or later on Apple silicon, 10.13 or later on Intel), Linux (x86-64, with glibc 2.17 or later, as on any Linux that Wolfram supports) and Windows (x86-64).
 
 > [!NOTE]
-> This is a fork of [WolframResearch/GitLink](https://github.com/WolframResearch/GitLink), which has had no GitHub release since 2018. It's maintained by [Multihistory](https://github.com/Multihistory), which isn't affiliated with Wolfram Research: Wolfram Research doesn't maintain or endorse this fork or its releases. It builds against current versions of libgit2, libssh2 and OpenSSL, linked statically, so it doesn't depend on the libraries of the Wolfram installation. [CI](.github/workflows/ci.yml) builds and releases it for all the platforms above, and tests it on Linux. It stays compatible with the original GitLink.
+> This is a fork of [WolframResearch/GitLink](https://github.com/WolframResearch/GitLink), which has had no GitHub release since 2018. It's maintained by [Multihistory](https://github.com/Multihistory), which isn't affiliated with Wolfram Research: Wolfram Research doesn't maintain or endorse this fork or its releases. It builds against current versions of libgit2, libssh2 and OpenSSL, linked statically, so it doesn't depend on the libraries of the Wolfram installation. [CI](.github/workflows/ci.yml) builds and releases it for all the platforms above, and tests it on Linux in Wolfram Engine 15.0, 12.3.0 and 12.1.1. It stays compatible with the original GitLink.
 
 ### Installing the GitLink release
 
@@ -23,7 +23,7 @@ And all versions can be uninstalled using the command:
 
 ### Using GitLink
 
-The paclet includes reference pages for most GitLink functions and summary pages listing them, but they aren't built yet, so a Documentation Center search doesn't find them (see the known issues in [CHANGELOG.md](CHANGELOG.md)). To open the page of a function, evaluate `?GitOpen` (or `?` with another GitLink function) after loading GitLink, and click the documentation link it shows.
+The paclet includes GitLink's documentation: reference pages for most GitLink functions, and guide pages that list them, starting with the Git Interfaces guide. Search the Documentation Center for a function's name, or evaluate `?GitOpen` (or `?` with another GitLink function) after loading GitLink to see how to use it, with a link to its page. Wolfram 12 (and perhaps 13 and 14, which haven't been tried) can't read the paclet's search index, which is made with a newer version, so its first search makes its own, which can take half a minute (see [CHANGELOG.md](CHANGELOG.md)).
 
 To start, load the GitLink package, and try opening a repository and enumerating the tip of its master branch.
 

@@ -3,6 +3,8 @@
 # Activates the Wolfram Engine with an activation key from WOLFRAM_ACTIVATION_KEYS, separated by spaces. A key may not
 # activate every image or machine, so try the keys in turn.
 # Activation is flaky, so try up to 3 times. Don't trace this script with set -x, as it would print the keys.
+# WolframKernel gets the key as an argument, so other processes of the machine or container can see it while it runs:
+# run this only where they can be trusted (CI runs it in a throwaway container).
 # (Based on https://github.com/maxitg/SetReplace.)
 
 read -r -a keys <<<"${WOLFRAM_ACTIVATION_KEYS}"

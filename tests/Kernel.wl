@@ -936,6 +936,23 @@ VerificationTest[
 
 
 (* ::Text:: *)
+(*Every exported symbol has a usage message, which starts with its name, so that ?GitOpen describes GitOpen. The symbols are held, as $GitCredentialsFile has a value.*)
+
+
+VerificationTest[
+	Module[{names = Names["GitLink`*"]},
+		{Length[names] >= 53,
+			Select[names, !StringStartsQ[
+				Replace[ToExpression["GitLink`" <> #, InputForm, Function[symbol, MessageName[symbol, "usage"], HoldFirst]],
+					Except[_String] -> ""],
+				#]&]}
+	],
+	{True, {}},
+	TestID -> "wolfram-language-usage-messages"
+]
+
+
+(* ::Text:: *)
 (*A library which can't be loaded is reported, and leaves the loaded one in place. $GitLibraryPath is searched first.*)
 
 

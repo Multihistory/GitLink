@@ -16,6 +16,7 @@ concurrency:
 
 env:
   # The Wolfram Engine to take the LibraryLink and MathLink headers from (the libraries also load in older versions).
+  # scripts/get-wolfram-sdk.sh pins the SHA-256 of its macOS and Windows downloads (see HowToBuild.md to add a version).
   WOLFRAM_SDK_VERSION: "15.0"
   # Images are pinned by digest, so that a changed image can't silently change the build.
   MANYLINUX_IMAGE: quay.io/pypa/manylinux2014_x86_64:2026.12.11-1@sha256:87d00d62fe5a878c2ac82a1b6dd025b930ff665db6204298eff11f5d13cd0c35
@@ -84,6 +85,7 @@ jobs:
           path: build/deps/${{ matrix.system-id }}
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
 
+      # The key covers get-wolfram-sdk.sh, and so the SHA-256 hashes it pins: changing them gets the SDK again.
       - name: Restore Wolfram SDK
         id: sdk-cache
         uses: actions/cache/restore@v6
@@ -131,6 +133,16 @@ jobs:
       - name: Check library
         run: scripts/check-library.sh "${{ matrix.system-id }}"
 
+      # GitAdd and GitReset expand 8.3 short names in paths with src/classes/WindowsPaths.cpp, which does something only
+      # on Windows, where the kernel tests don't run, so test it by itself there.
+      - name: Test Windows paths
+        if: matrix.system-id == 'Windows-x86-64'
+        run: |
+          fsutil 8dot3name query C: || true
+          cmake -S . -B "build/${{ matrix.system-id }}" -DGITLINK_BUILD_TESTS=ON
+          cmake --build "build/${{ matrix.system-id }}" --target windowsPathsTest
+          "build/${{ matrix.system-id }}/windowsPathsTest.exe"
+
       # Makes sure check-library.sh still rejects deliberately bad libraries (it has the checks that can be tested so).
       - name: Test check-library.sh
         if: matrix.system-id == 'MacOSX-x86-64' || matrix.system-id == 'Linux-x86-64'
@@ -147,9 +159,59 @@ jobs:
           path: GitLink/LibraryResources/${{ matrix.system-id }}
           if-no-files-found: error
 
+  docs:
+    name: Build documentation
+    runs-on: ubuntu-24.04
+    # The build takes a few minutes. Its front end could hang, so it also has a hard time limit below.
+    timeout-minutes: 30
+    outputs:
+      built: ${{ steps.build.outputs.built }}
+    steps:
+      - name: Check for activation keys
+        id: keys
+        env:
+          WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
+        run: |
+          if [ -n "${WOLFRAM_ACTIVATION_KEYS}" ]; then
+            # GitHub masks the whole secret, but not each key in it.
+            for key in ${WOLFRAM_ACTIVATION_KEYS}; do echo "::add-mask::${key}"; done
+            echo "available=true" >> "${GITHUB_OUTPUT}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            # Otherwise the release would get the unbuilt pages, which have no search index.
+            echo "::error::The WOLFRAM_ACTIVATION_KEYS secret is not set, and releases need the built documentation."
+            exit 1
+          else
+            echo "::warning::The WOLFRAM_ACTIVATION_KEYS secret is not set, so the paclet gets the unbuilt documentation."
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.keys.outputs.available == 'true'
+
+      - name: Build documentation
+        id: build
+        if: steps.keys.outputs.available == 'true'
+        env:
+          WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
+        # In the 15.0 image of the tests (WOLFRAM_SDK_IMAGE), run as the test job runs it. PacletDocumentationBuild
+        # starts a front end, which gets the license that the activation saves.
+        run: |
+          docker run --rm --user root -e WOLFRAM_ACTIVATION_KEYS -v "${PWD}:/work" -w /work --entrypoint /bin/bash \
+            "${WOLFRAM_SDK_IMAGE}" \
+            -c "scripts/activate-wolfram-engine.sh &&
+              timeout -s KILL 20m wolframscript -file scripts/build-docs.wls build/documentation;
+              status=\$?; chown -R $(id -u):$(id -g) build; exit \$status"
+          echo "built=true" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.build.outputs.built == 'true'
+        with:
+          name: documentation
+          path: build/documentation
+          if-no-files-found: error
+
   paclet:
     name: Pack paclet
-    needs: build
+    needs: [build, docs]
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -181,8 +243,40 @@ jobs:
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
           echo "Paclet version: ${version}"
 
+      - uses: actions/download-artifact@v8
+        if: needs.docs.outputs.built == 'true'
+        with:
+          name: documentation
+          path: build/documentation
+
       - name: Pack
-        run: scripts/pack-paclet.sh "${{ steps.version.outputs.version }}" build/paclet --require-all-platforms
+        env:
+          DOCS_BUILT: ${{ needs.docs.outputs.built }}
+        run: |
+          if [[ "${DOCS_BUILT}" == true ]]; then
+            documentation=(--documentation build/documentation/Documentation)
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "::error::The documentation wasn't built, and releases need it."
+            exit 1
+          else
+            documentation=()
+          fi
+          scripts/pack-paclet.sh "${{ steps.version.outputs.version }}" build/paclet --require-all-platforms \
+            "${documentation[@]}"
+
+      - name: Check documentation
+        if: needs.docs.outputs.built == 'true'
+        run: |
+          # The built pages and both search indexes: Wolfram 12 (and perhaps 13 and 14, which haven't been tried) can't
+          # read SearchIndex, and makes its own from Index.
+          contents="$(unzip -Z1 build/paclet/GitLink-*.paclet)"
+          for path in ReferencePages/Symbols/GitOpen.nb 'ReferencePages/Symbols/$GitCredentialsFile.nb' \
+            ReferencePages/Symbols/GitResetRepo.nb Guides/GitInterfaces.nb SearchIndex/ Index/; do
+            if ! grep -qF "/Documentation/English/${path}" <<<"${contents}"; then
+              echo "::error::The paclet has no Documentation/English/${path}."
+              exit 1
+            fi
+          done
 
       - uses: actions/upload-artifact@v7
         with:
@@ -194,15 +288,25 @@ jobs:
     name: Test (Wolfram ${{ matrix.wolfram }}, Linux)
     needs: paclet
     runs-on: ubuntu-24.04
+    # The tests take a few minutes; don't let a hung kernel hold the runner for GitHub's default of 6 hours.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          # (The same image as WOLFRAM_SDK_IMAGE, which the matrix can't refer to.)
+          # (The same image as WOLFRAM_SDK_IMAGE, which the matrix can't refer to.) The images have no git, which the
+          # comparisons of GitResetRepo with git reset in tests/ResetRepo.wl need (2.32 or later), so the test installs
+          # it in this one, whose Ubuntu 24.04 has git 2.43, and requires it. (The Ubuntu 18.04 of the older images has
+          # git 2.17, which is too old.)
           - wolfram: "15.0"
             image: wolframresearch/wolframengine:15.0@sha256:3ac08d6aaa33e6dccdda38d14cf8a7e5c22cc84d037a1a7562900914a487ef65
+            git: true
           - wolfram: "12.3.0"
             image: wolframresearch/wolframengine:12.3.0@sha256:55ce7644a52be4ff654a15959c186f421a64c48b3d11e62de054a42c23113255
+          # The last release of 12.1, the oldest version GitLink supports. (There's no 12.1.0 image, and the image's
+          # 12.1 tag is this same image.)
+          - wolfram: "12.1.1"
+            image: wolframresearch/wolframengine:12.1.1@sha256:a223ae461687967e466b8c03d721ac96567ac6fde6eb4a09318531dbeef43ca0
     steps:
       - name: Check for activation keys
         id: keys
@@ -235,19 +339,35 @@ jobs:
         env:
           WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
         # The Wolfram Engine image runs with docker run rather than as the job's container, because the actions can't
-        # run in the older images (their glibc is too old for the actions' Node.js). The activation keys are passed by
-        # name, so they don't appear on the command line. The paclet is installed as GitLink.paclet, the name of the
-        # copy for releases/latest/download/GitLink.paclet.
+        # run in the older images (their glibc is too old for the actions' Node.js). The activation keys are passed to
+        # docker by name, so they aren't on its command line, and GitHub masks them in the logs. (Inside the throwaway
+        # container, activate-wolfram-engine.sh gives a key to WolframKernel -activate as an argument.) The paclet is
+        # installed as GitLink.paclet, the name of the copy for releases/latest/download/GitLink.paclet. test.wls
+        # writes build/tests-passed only if every test passed, which is checked as well as the exit status, in case an
+        # old wolframscript doesn't pass that on.
         run: |
           cp build/paclet/GitLink-*.paclet build/GitLink.paclet
-          docker run --rm --user root -e WOLFRAM_ACTIVATION_KEYS -v "${PWD}:/work" -w /work --entrypoint /bin/bash \
+          rm -f build/tests-passed
+          if [[ "${{ matrix.git }}" == true ]]; then
+            install_git="apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git >/dev/null && git --version && "
+            require_git=1
+          else
+            install_git=""
+            require_git=0
+          fi
+          docker run --rm --user root -e WOLFRAM_ACTIVATION_KEYS -e GITLINK_TEST_PASSED_FILE=/work/build/tests-passed \
+            -e GITLINK_TEST_REQUIRE_GIT="${require_git}" -v "${PWD}:/work" -w /work --entrypoint /bin/bash \
             "${{ matrix.image }}" \
-            -c "scripts/activate-wolfram-engine.sh && wolframscript -file scripts/test.wls build/GitLink.paclet"
+            -c "${install_git}scripts/activate-wolfram-engine.sh && wolframscript -file scripts/test.wls build/GitLink.paclet"
+          if [ ! -f build/tests-passed ]; then
+            echo "::error::The tests didn't report that they all passed."
+            exit 1
+          fi
 
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [paclet, test]
+    needs: [paclet, test, docs]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

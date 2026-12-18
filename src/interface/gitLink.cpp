@@ -12,8 +12,10 @@
 #include "MLExpr.h"
 #include "MLHelper.h"
 #include "RepoInterface.h"
+#include "WindowsPaths.h"
 
 #include <sstream>
+#include <string>
 
 #if defined(__linux__)
 #include <cstdlib>
@@ -155,3 +157,20 @@ EXTERN_C DLLEXPORT int GitLibraryInformation(WolframLibraryData libData, MLINK l
 	return LIBRARY_NO_ERROR;
 }
 
+/* The path with its 8.3 short names expanded, on Windows (see LongPathName), and the path itself elsewhere, or $Failed
+   if the argument isn't a string. */
+EXTERN_C DLLEXPORT int GitLongPathName(WolframLibraryData libData, MLINK lnk)
+{
+	long argCount;
+	MLCheckFunction(lnk, "List", &argCount);
+	MLString path(lnk);
+
+	if (path.str() == NULL)
+		MLPutSymbol(lnk, "$Failed");
+	else
+	{
+		const std::string longPath = LongPathName(std::string(path.str(), path.length()));
+		MLPutGitString(lnk, longPath.c_str(), longPath.size());
+	}
+	return LIBRARY_NO_ERROR;
+}

@@ -78,6 +78,216 @@ ViewConflict;
 ShowRepoViewer;
 
 
+(* Usage messages, in the order of the declarations above. *)
+
+$GitLibraryPath::usage = "$GitLibraryPath is a directory, or a list of directories, in which InitializeGitLibrary \
+looks for the GitLink library before it looks in the GitLink paclet. A value set before GitLink is loaded is kept.";
+
+$GitLibraryInformation::usage = "$GitLibraryInformation gives an association with information about the GitLink \
+library that is loaded, such as its \"Location\", the \"VersionString\" of libgit2 and the libgit2 \"Features\".";
+
+InitializeGitLibrary::usage = "InitializeGitLibrary[] loads the GitLink library from the first directory in \
+$GitLibraryPath that has it, or else from the LibraryResources directory of the GitLink paclet, and returns $Failed \
+if the library can't be found or loaded. Loading GitLink calls it.";
+
+GitRepoQ::usage = "GitRepoQ[path] gives True if path is the top-level directory of a git repository that GitLink \
+can open, and False otherwise.";
+
+GitRemoteQ::usage = "GitRemoteQ[repo, remote] gives True if remote is the name of a remote of the GitRepo repo, and \
+False otherwise.";
+
+GitBranchQ::usage = "GitBranchQ[repo, branch] gives True if branch is the name of a local branch of repo, and False \
+otherwise.\nGitBranchQ[repo, \"HEAD\"] gives True if HEAD is on a local branch, and False if it is detached.";
+
+GitCommitQ::usage = "GitCommitQ[repo, ref] gives True if ref, a branch, tag, SHA or other revision, is a commit in \
+repo, and False otherwise.\nGitCommitQ[obj] gives True if the GitObject obj is a commit, and False otherwise.";
+
+GitProperties::usage = "GitProperties[obj] gives an association of the properties of obj, a GitRepo or GitObject.\n\
+GitProperties[obj, prop] gives the property prop of obj.\n\
+GitProperties[obj, {prop1, prop2, ...}] gives a list of properties.\n\
+GitProperties[obj, \"Properties\"] gives the names of the properties of obj.\n\
+GitProperties[obj, \"Panel\"] gives a panel that shows the properties of obj.\n\
+GitProperties[obj, All] is equivalent to GitProperties[obj].";
+
+GitStatus::usage = "GitStatus[repo] gives an association that lists the files of repo which are new, modified, \
+deleted or conflicted in its working tree or index, under keys such as \"Modified\" and \"IndexNew\".\n\
+GitStatus[repo, key] gives the list under key.\n\
+GitStatus[repo, {key1, key2, ...}] gives the lists under several keys.\n\
+GitStatus[repo, \"Properties\"] gives the keys.\n\
+GitStatus[repo, All] is equivalent to GitStatus[repo].";
+
+GitSHA::usage = "GitSHA[repo, ref] gives the SHA of the commit which ref, a branch, tag or other revision, resolves to \
+in repo, or $Failed if it doesn't resolve to a commit.\nGitSHA[obj] gives the SHA of the GitObject obj.";
+
+GitRange::usage = "GitRange[repo, ref] gives a list of the commit which ref resolves to and all of its ancestors, as \
+GitObject expressions.\nGitRange[repo, ref1, ref2, ...] gives the commits which are any of the refi or their \
+ancestors.\nGitRange[repo, ..., Except[ref], ...] leaves out ref and its ancestors.";
+
+GitAheadBehind::usage = "GitAheadBehind[repo, local, upstream] gives {ahead, behind}: the number of commits in the \
+history of local which aren't in that of upstream, and the number in that of upstream which aren't in that of local.\n\
+GitAheadBehind[local, upstream] does the same when local or upstream is a GitObject, which gives the repository.";
+
+GitSignature::usage = "GitSignature[] gives the signature that commits get by default, an association with the \
+\"Name\" and \"Email\" of the user set in the global git configuration and the current \"TimeStamp\".\n\
+GitSignature[repo] gives the default signature for repo, which also uses the configuration of repo.\n\
+GitSignature[repo, ref] gives the author signature of the commit ref.\n\
+GitSignature[repo, ref, \"Author\"] or GitSignature[repo, ref, \"Committer\"] gives the author or committer \
+signature of the commit ref.";
+
+GitType::usage = "GitType[obj] gives the type of the object which the GitObject obj refers to, such as \"Commit\", \
+\"Tree\", \"Blob\" or \"Tag\", or None if obj doesn't refer to an object.";
+
+ToGitObject::usage = "ToGitObject[repo, ref] gives a GitObject for the object which ref, a branch, tag, SHA, \
+abbreviated SHA or other revision, resolves to in repo, or $Failed if it doesn't resolve.\n\
+ToGitObject[repo, obj] gives the GitObject obj, which must be in repo.";
+
+GitRepo::usage = "GitRepo[assoc] represents a git repository which GitLink has opened, as GitOpen, GitInit and \
+GitClone return it.\nGitRepo[assoc][prop] gives the property prop of the repository, as GitProperties does.";
+
+GitRepos::usage = "GitRepos[] gives a list of rules path -> repo for the repositories which are open, where repo is \
+a GitRepo.\nGitRepos[pattern] gives the rules whose path matches the string pattern pattern.";
+
+GitObject::usage = "GitObject[sha, repo] represents the git object with the SHA sha, such as a commit, tree, blob or \
+tag, in the GitRepo repo.\nGitObject[sha, repo][prop] gives the property prop of the object, as GitProperties does.";
+
+GitOpen::usage = "GitOpen[path] opens the git repository at path and returns a GitRepo object, or $Failed if it \
+can't be opened.";
+
+GitClose::usage = "GitClose[repo] closes the GitRepo repo and releases the resources which GitLink holds for it.";
+
+GitClone::usage = "GitClone[uri] clones the git repository at uri, a URL, an scp-like SSH address or a path, into a \
+new directory in the current directory which is named after the repository, and returns a GitRepo object.\n\
+GitClone[uri, path] clones the repository into the directory path.";
+
+GitInit::usage = "GitInit[path] creates a git repository in the directory path, creating the directory if needed, \
+and returns a GitRepo object.";
+
+GitFetch::usage = "GitFetch[repo, remote] fetches the branches and tags of the remote named remote into repo, and \
+updates the remote-tracking branches of repo. It gives True if it succeeds and False otherwise.";
+
+GitCommit::usage = "GitCommit[repo, message] commits the index of repo with the log message message onto HEAD, and \
+returns the new commit as a GitObject.\n\
+GitCommit[repo, message, tree] commits the tree tree, a GitObject or Automatic for the index, onto HEAD.\n\
+GitCommit[repo, message, tree, parent] commits tree with the parent parent, and moves parent to the new commit if \
+it is HEAD or a local branch.\n\
+GitCommit[repo, message, tree, {parent1, parent2, ...}] commits tree with several parents, or with none for {} or \
+None, and moves parent1 if it is HEAD or a local branch.";
+
+GitPush::usage = "GitPush[repo, remote, refspec] pushes the references given by the git refspec refspec, such as \
+\"refs/heads/master\" or \"refs/heads/local:refs/heads/remote\", to the remote named remote. It gives True if it \
+succeeds and False otherwise.";
+
+GitCherryPick::usage = "GitCherryPick[repo, commit, branch] applies the changes made by commit to the working tree \
+and index of repo, without committing them, and gives True, also when some of them conflict and are left to resolve, \
+or False if it fails. The argument branch is not used.\n\
+GitCherryPick[repo, commit, onto, branch] creates a commit with the changes made by commit, and its message and \
+author, whose parent is onto, points the branch branch to it, and returns it as a GitObject.";
+
+GitMerge::usage = "GitMerge[repo, source] merges source, a branch, other reference or GitObject, into the branch \
+which HEAD is on, updates the working tree and index, and returns the merge commit as a GitObject.\n\
+GitMerge[repo, {source1, source2, ...}] merges several sources.\n\
+GitMerge[repo, sources, dest] merges sources into the local branch dest, or makes a merge commit which no branch \
+points to if dest is None.";
+
+GitMergeBase::usage = "GitMergeBase[repo, ref1, ref2, ...] gives a common ancestor of the commits refi, as a \
+GitObject, or None if they have none.\nGitMergeBase[obj1, obj2, ...] gives a common ancestor of the GitObject \
+commits obji.";
+
+GitPull::usage = "GitPull[repo] merges the upstream branch of the branch which HEAD is on into it, after fetching \
+from the remote of the upstream branch, if it has one.\n\
+GitPull[repo, remote] fetches from the remote named remote, and then merges the upstream branch.\n\
+GitPull[repo, remote, branch] fetches from remote, and then merges its branch branch.\n\
+GitPull[repo, remote, commit] fetches from remote, and then merges the GitObject commit.\n\
+GitPull[repo, None, branch] merges the branch branch of repo without fetching.";
+
+GitAdd::usage = "GitAdd[repo, path] adds the changes in the working tree of repo to the file or directory path, or \
+the files matching the glob pattern path, to its index, and returns the list of files which it added.\n\
+GitAdd[repo, {path1, path2, ...}] adds the changes to several paths.\n\
+GitAdd[repo, All] adds all of the changes in the working tree.";
+
+GitReset::usage = "GitReset[repo, path] resets the index entries of the file or directory path, or of the files \
+matching the glob pattern path, to their versions in the HEAD commit of repo, and returns the list of files which \
+it reset.\nGitReset[repo, {path1, path2, ...}] resets several paths.\nGitReset[repo, All] resets the whole index.";
+
+GitResetRepo::usage = "GitResetRepo[repo, ref] moves the branch which HEAD is on in repo, or a detached HEAD, to the \
+commit ref, a branch, tag, SHA or other revision, or a GitObject, resets the index to match it, and returns the commit \
+as a GitObject, or None if ref is \"HEAD\" and HEAD has no commit yet.\nGitResetRepo[repo, ref, mode] moves the \
+branch to ref, and resets the index with mode \"Mixed\", the index and the working tree with \"Hard\", or neither \
+with \"Soft\", as git reset --mixed, --hard or --soft does.";
+
+GitCreateBranch::usage = "GitCreateBranch[repo, branch] creates a local branch named branch at the HEAD commit of \
+repo, and gives True if it succeeds and False otherwise.\n\
+GitCreateBranch[repo, branch, ref] creates the branch at ref, a branch, tag, SHA or GitObject.";
+
+GitDeleteBranch::usage = "GitDeleteBranch[repo, branch] deletes the local branch branch of repo, and gives Null if it \
+succeeds and $Failed otherwise.";
+
+GitMoveBranch::usage = "GitMoveBranch[branch, commit] moves the local branch branch of the repository of the \
+GitObject commit to commit, and gives True if it succeeds and False otherwise.\n\
+GitMoveBranch[\"HEAD\", commit] moves the branch which HEAD is on.\n\
+GitMoveBranch[branch, commit, source] moves branch only if it points to the commit source.";
+
+GitCreateTag::usage = "GitCreateTag[repo, tag] creates a lightweight tag named tag at the HEAD commit of repo, and \
+returns the commit as a GitObject.\nGitCreateTag[repo, tag, ref] creates the tag at ref.\n\
+GitCreateTag[repo, tag, ref, message] creates an annotated tag with the message message, and returns the tag \
+object as a GitObject.";
+
+GitDeleteTag::usage = "GitDeleteTag[repo, tag] deletes the tag tag from repo, and gives Null if it succeeds and \
+$Failed otherwise.\nGitDeleteTag[repo, {tag1, tag2, ...}] deletes several tags.";
+
+GitUpstreamBranch::usage = "GitUpstreamBranch[repo, branch] gives the name of the upstream branch of the local \
+branch branch, such as \"origin/master\", or None if it has none.";
+
+GitSetUpstreamBranch::usage = "GitSetUpstreamBranch[repo, branch, upstream] sets the upstream branch of the local \
+branch branch to upstream, unless it already has another one, and gives True if it succeeds and False otherwise.";
+
+GitAddRemote::usage = "GitAddRemote[repo, remote, uri] adds a remote named remote with the URL uri to repo, and \
+returns an association of the remotes of repo.";
+
+GitDeleteRemote::usage = "GitDeleteRemote[repo, remote] deletes the remote named remote, and its remote-tracking \
+branches, from repo, and returns an association of the remaining remotes.";
+
+GitCheckoutReference::usage = "GitCheckoutReference[repo, ref] checks out ref, a branch, tag, SHA or GitObject, into \
+the working tree and index of repo, points HEAD to it, and returns the commit of HEAD as a GitObject. If ref names a \
+branch of a remote but no local branch, it creates a local branch which tracks that branch.";
+
+GitGraph::usage = "GitGraph[repo] gives a Graph of the commits in the history of HEAD in repo, a GitRepo or a path.\n\
+GitGraph[repo, ref] gives a Graph of the history of ref.\n\
+GitGraph[{commit1, commit2, ...}] gives a Graph of the GitObject commits commiti.";
+
+GitExpandTree::usage = "GitExpandTree[obj] gives a list of associations which describe the entries of the tree obj, \
+or of the tree of the commit or tag obj, with keys such as \"Name\", \"Object\" and \"FileMode\".\n\
+GitExpandTree[obj, n] also gives the entries of subtrees, down to n levels.\n\
+GitExpandTree[{obj1, obj2, ...}, ...] gives a list of the results for each obji.";
+
+GitWriteTree::usage = "GitWriteTree[{entry1, entry2, ...}] writes a git tree object with the given entries, \
+associations with the keys \"Object\", \"Name\" and \"FileMode\", and returns it as a GitObject.\n\
+GitWriteTree[dataset] writes a tree with the entries in the Dataset dataset.";
+
+GitReadBlob::usage = "GitReadBlob[blob] gives the contents of the GitObject blob as a string.\n\
+GitReadBlob[blob, format] imports the contents in the given import format.\n\
+GitReadBlob[blob, \"HeldExpressions\"] gives a list of the expressions in blob, each wrapped in HoldComplete.";
+
+GitWriteBlob::usage = "GitWriteBlob[repo, string] writes string as a blob in repo, and returns the blob as a \
+GitObject.\nGitWriteBlob[repo, expr, format] writes a blob with expr exported in the given export format.";
+
+GitFileBlob::usage = "GitFileBlob[repo, ref, path] gives the blob of the file path, relative to the top-level \
+directory of repo, in the commit ref, as a GitObject, or $Failed if there is no such file.";
+
+GitRepoList::usage = "GitRepoList[] gives the list of repositories which ShowRepoViewer offers, as the front end \
+stores it.\nGitRepoList[list] sets that list.\n\
+GitRepoList[\"Flat\"] gives the paths in that list, without menus and labels.\n\
+GitRepoList[\"Flat\", list] gives the paths in list.";
+
+ManageGitRepoList::usage = "ManageGitRepoList[] opens a notebook with an input cell which sets the list of \
+repositories which ShowRepoViewer offers, to edit it.";
+
+ViewConflict::usage = "ViewConflict[conflict] shows the common ancestor, our version and their version of a \
+conflicting file side by side, from the association conflict which GitMerge gives a conflict function.";
+
+ShowRepoViewer::usage = "ShowRepoViewer[] opens a palette which shows the branches, status and history of a \
+repository chosen from GitRepoList[].";
+
 $GitCredentialsFile::usage = "$GitCredentialsFile is the private key file which GitLink uses to authenticate with \
 remote repositories over SSH. With the default Automatic, the first of id_ed25519, id_ecdsa, id_rsa and id_dsa \
 which exists in ~/.ssh is used.";
@@ -148,6 +358,7 @@ Block[{path, libraryDirectories, $LibraryPath = $LibraryPath, libname, libfile},
 		Clear[$globalCredentialsFile];
 
 		GL`GitLibraryInformation = glFunctionLoad[False, "GitLibraryInformation", LinkObject, LinkObject];
+		GL`GitLongPathName = glFunctionLoad[False, "GitLongPathName"];
 
 		GL`GitRepoQ = glFunctionLoad[False, "GitRepoQ"];
 		GL`GitRemoteQ = glFunctionLoad[False, "GitRemoteQ"];
@@ -190,6 +401,7 @@ Block[{path, libraryDirectories, $LibraryPath = $LibraryPath, libname, libfile},
 		GL`GitCheckoutReference = glFunctionLoad[True, "GitCheckoutReference"];
 
 		GL`GitAddRemovePath = glFunctionLoad[True, "GitAddRemovePath"];
+		GL`GitResetRepo = glFunctionLoad[True, "GitResetRepo"];
 
 		GL`GitExpandTree = glFunctionLoad[False, "GitExpandTree"];
 		GL`GitWriteTree = glFunctionLoad[False, "GitWriteTree"];
@@ -813,19 +1025,29 @@ GitPush[repo_GitRepo, remote_String, branch_String, OptionsPattern[]] :=
    with symbolic links resolved too: those in its directory, and then, for a directory, all of them (a symbolic link
    to the working directory). An absolute path outside the working directory can't match anything, which head
    (GitAdd or GitReset) says. A path which can't be expanded is left alone too, so that the library always gets a
-   string. *)
+   string. On Windows, libgit2 gives the working directory in long form, so a path with 8.3 short names (see
+   windowsLongPath), absolute or relative, is compared in long form. *)
 repoRelativePath[repo_GitRepo, path_String, head_Symbol] :=
-	Module[{workingDirectory = repo["WorkingDirectory"], expanded, resolvedWorkingDirectory, relative},
-		If[!StringQ[workingDirectory] || !absolutePathQ[path], Return[path]];
-		expanded = Quiet[ExpandFileName[path]];
+	Module[{workingDirectory = repo["WorkingDirectory"], target = path, long, expanded, resolvedWorkingDirectory,
+			relative},
+		If[!StringQ[workingDirectory], Return[path]];
+		(* An absolute path which isn't in the working directory even in long form is resolved below in long form. *)
+		If[TrueQ[$shortPathNamesQ],
+			long = windowsLongPath[path, workingDirectory];
+			If[StringQ[long],
+				relative = windowsPathRelativeToDirectory[long, workingDirectory];
+				If[StringQ[relative], Return[relative]];
+				target = long]];
+		If[!absolutePathQ[path], Return[path]];
+		expanded = Quiet[ExpandFileName[target]];
 		If[!StringQ[expanded], Return[path]];
 		relative = pathRelativeToDirectory[expanded, ExpandFileName[workingDirectory]];
 		If[relative === None,
 			resolvedWorkingDirectory = Replace[Quiet[AbsoluteFileName[workingDirectory]],
 				Except[_String] :> ExpandFileName[workingDirectory]];
-			relative = pathRelativeToDirectory[resolveDirectoryLinks[path], resolvedWorkingDirectory];
-			If[relative === None && DirectoryQ[path],
-				relative = Replace[Quiet[AbsoluteFileName[path]], {
+			relative = pathRelativeToDirectory[resolveDirectoryLinks[target], resolvedWorkingDirectory];
+			If[relative === None && DirectoryQ[target],
+				relative = Replace[Quiet[AbsoluteFileName[target]], {
 					resolved_String :> pathRelativeToDirectory[resolved, resolvedWorkingDirectory],
 					_ -> None}]]];
 		If[relative === None,
@@ -863,6 +1085,60 @@ resolveDirectoryLinks[path_String] :=
 absolutePathQ[path_String] :=
 	StringMatchQ[path, ("/" | ("~" ~~ ("/" | "\\" | EndOfString)) | "\\\\" | (LetterCharacter ~~ ":" ~~ ("\\" | "/"))) ~~ ___];
 
+(* On Windows, a path can name a directory or file by its 8.3 short name, such as RUNNER~1 for runneradmin (which
+   %TEMP% often has) or PROGRA~1 for Program Files. libgit2 gives the working directory in
+   long form, so a path with short names is compared with it in long form, which the library makes (GitLongPathName
+   gives back the path itself if it can't, and off Windows). The code below handles Windows paths as strings, whatever
+   the platform, so that the tests can check it anywhere, with $shortPathNamesQ set and a mock longPathName. Off
+   Windows, it isn't used. *)
+$shortPathNamesQ = $OperatingSystem === "Windows";
+
+longPathName[path_String] := Replace[Quiet[GL`GitLongPathName[path]], Except[_String] -> path];
+
+(* The absolute path, with its short names expanded, of a path (a relative one being relative to the working
+   directory), or None if it has none, or isn't a Windows path. *)
+windowsLongPath[path_String, workingDirectory_String] :=
+	Module[{absolute = windowsAbsolutePath[path, workingDirectory], long},
+		If[!StringQ[absolute], Return[None]];
+		long = longPathName[absolute];
+		If[StringQ[long] && ToLowerCase[long] =!= ToLowerCase[absolute], long, None]
+	];
+
+(* The absolute form of a Windows path, a relative one being relative to the directory, with backslashes and without
+   "." and ".." components or repeated separators, or None if it has no drive or share. *)
+windowsAbsolutePath[path_String, directory_String] :=
+	Module[{full, root, components},
+		full = StringReplace[
+			Which[
+				StringMatchQ[path, "~" ~~ ("/" | "\\" | EndOfString) ~~ ___], $HomeDirectory <> StringDrop[path, 1],
+				absolutePathQ[path], path,
+				True, directory <> "\\" <> path],
+			"/" -> "\\"];
+		root = First[StringCases[full,
+			StartOfString ~~ r:((LetterCharacter ~~ ":") | ("\\\\" ~~ Except["\\"].. ~~ "\\" ~~ Except["\\"]..)) ~~
+				("\\" | EndOfString) :> r, 1], None];
+		If[root === None, Return[None]];
+		components = Fold[
+			Switch[#2, "" | ".", #1, "..", Drop[#1, -Min[1, Length[#1]]], _, Append[#1, #2]]&,
+			{}, StringSplit[StringDrop[full, StringLength[root]], "\\", All]];
+		StringJoin[root, "\\", StringRiffle[components, "\\"],
+			If[components =!= {} && StringEndsQ[full, "\\"], "\\", ""]]
+	];
+
+(* As pathRelativeToDirectory, for Windows paths: "*" for the directory itself, the path relative to the directory if
+   it is in it, and otherwise None. *)
+windowsPathRelativeToDirectory[path_String, directory_String] :=
+	Module[{prefix = windowsAbsolutePath[directory, directory], trimmed},
+		If[!StringQ[prefix], Return[None]];
+		prefix = StringTrim[prefix, "\\" ~~ EndOfString] <> "\\";
+		trimmed = StringTrim[path, "\\" ~~ EndOfString] <> "\\";
+		Which[
+			ToLowerCase[trimmed] === ToLowerCase[prefix], "*",
+			StringStartsQ[path, prefix, IgnoreCase -> True], StringDrop[path, StringLength[prefix]],
+			True, None
+		]
+	];
+
 
 Options[GitAdd] = {"Force"->False};
 
@@ -882,6 +1158,17 @@ GitReset[repo_GitRepo, path_String, OptionsPattern[]] :=
 GitReset[repo_GitRepo, All, opts:OptionsPattern[]] := GitReset[repo, "*", opts]
 GitReset[repo_GitRepo, paths:{___String}, opts:OptionsPattern[]] :=
 	Flatten[GitReset[repo, #, opts]& /@ paths]
+
+
+(* git reset --soft, --mixed or --hard, without paths. The mode's name is in any case, as in "HARD". *)
+GitResetRepo[repo_GitRepo, ref:(_String|_GitObject), mode_:"Mixed"] :=
+	With[{modeName = If[StringQ[mode], SelectFirst[{"Soft", "Mixed", "Hard"}, ToLowerCase[#] === ToLowerCase[mode]&], None]},
+		If[StringQ[modeName],
+			GL`GitResetRepo[repo["GitDirectory"], Replace[ref, obj_GitObject :> GitSHA[obj]], modeName],
+			(* in InputForm, so that "", " hard" and the symbol Hard can be told apart from "Hard" *)
+			Message[GitResetRepo::badmode, InputForm[mode]]; $Failed]
+	];
+GitResetRepo[___] := (Message[GitResetRepo::invalidarguments]; $Failed)
 
 
 (* ::Subsubsection::Closed:: *)
