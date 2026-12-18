@@ -6,6 +6,7 @@ This file lists the changes in each release of this fork of GitLink, newest firs
 
 - **Licenses in the paclet.** The paclet now includes GitLink's license (`COPYING.md`) and, in `ThirdPartyLicenses`, the licenses and notices of libgit2, libssh2 and OpenSSL, which are built into the GitLink library, with a README.md that says where their sources are and how GitLink's build changes libgit2. GitLink-2026.12.17 didn't include them.
 - **This fork isn't Wolfram's.** `COPYING.md`, `CONTRIBUTING.md` and the Readme now say that this fork is maintained by Multihistory, which isn't affiliated with Wolfram Research, and that issues, pull requests and security reports about it go to this repository (see the new `SECURITY.md`), not to Wolfram Research. `COPYING.md` and `CONTRIBUTING.md` also say that the fork's changes, and contributions to it, are under the same Creative Commons Attribution-NonCommercial 4.0 license as the rest of GitLink.
+- **Usage messages.** Every public GitLink symbol except GitResetRepo now has a usage message covering each of its forms, so `?GitOpen` shows how to use GitOpen. The earlier releases had none.
 
 ## 2026.12.17
 
