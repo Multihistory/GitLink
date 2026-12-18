@@ -8,7 +8,9 @@
      wolframscript -file scripts/test.wls GitLink-x.paclet    installs the paclet file and tests it
      wolframscript -file scripts/test.wls Commit Tag          runs only tests/Commit.wl and tests/Tag.wl
 
-   (or WolframKernel -script scripts/test.wls ...). Exits with 1 if a test fails, or if GitLink could not be loaded. *)
+   (or WolframKernel -script scripts/test.wls ...). Exits with 1 if a test fails, or if GitLink could not be loaded.
+   If the environment variable GITLINK_TEST_PASSED_FILE is set, it also writes that file when all the tests pass, so
+   that CI doesn't depend on the exit status alone, which old versions of wolframscript may not pass on. *)
 
 $repoRoot = ParentDirectory[DirectoryName[$InputFileName]];
 (* wolframscript passes the script name first. WolframKernel -script leaves $ScriptCommandLine empty, and the
@@ -113,4 +115,8 @@ Block[{$TemporaryDirectory = $runDirectory}, Do[
 Quiet[DeleteDirectory[#, DeleteContents -> True]& /@ $scratchDirectories];
 
 Print[];
-If[$failed > 0, Print[$failed, " failed."]; Exit[1], Print["All tests passed."]; Exit[0]]
+If[$failed > 0, Print[$failed, " failed."]; Exit[1]];
+Print["All tests passed."];
+With[{passedFile = Environment["GITLINK_TEST_PASSED_FILE"]},
+  If[StringQ[passedFile] && passedFile =!= "", Export[passedFile, "All tests passed.\n", "Text"]]];
+Exit[0]
