@@ -50,15 +50,18 @@ VerificationTest[
 			"?(*\nGitLinkTestCtx2\\!Bad`x\n?*)\n",
 			"?(*c*)\"\n<< \\!x\n?(*c*)\"\n",
 			"f[\\\\!x]",
-			"\\\" \\!x \""};
+			"\\\" \\!x \"",
+			"(* c *)?\"\n<< \\!x\n(* c *)?\"\n",
+			"?abc?\"\n<< \\!x\n?abc?\"\n",
+			"f[x_?\"a\"] := \"\\!\\(x\\)\""};
 		results = refused /@ cases;
 		GitClose[repo];
-		{results === ConstantArray["linearsyntax", Length[cases]],
+		{results,
 			Contexts["GitLinkTestCtx*"],
 			Select[Names["Global`*"], StringContainsQ[#, fdd0]&],
 			Select[Names["System`*"], StringContainsQ[#, fdd0]&]}
 	],
-	{True, {}, {}, {}},
+	{ConstantArray["linearsyntax", 22], {}, {}, {}},
 	TestID -> "held-expressions-refuses-linear-syntax-outside-strings"
 ]
 
@@ -77,6 +80,8 @@ VerificationTest[
 			read["(\\" <> f3 <> "* \\! *\\" <> f3 <> ") 1"],
 			read["f[\"What?\", \"a \\! b\", \"\\\\!\", \"a\\\\\n\", \"b \\! c\"]"],
 			read["f[x_?(*c*)NumericQ] := \"\\!\\(x\\)\""],
+			read["f[x_?(*c*)\n NumericQ] := \"\\!\\(x\\)\""],
+			read["f[x_?NumericQ] := \"\\!\\(x\\)\""],
 			read["(* ?(* *) *) \"a \\! b\""],
 			read["\"abc?\\\"def\" + \"a \\! b\""],
 			read["(* \\\" *) \"a \\! b\""]};
@@ -88,12 +93,34 @@ VerificationTest[
 			{HoldComplete[1]},
 			{HoldComplete[f["What?", "a \! b", "\\!", "a\\\n", "b \! c"]]},
 			{HoldComplete[f[x_?NumericQ] := "\!\(x\)"]},
+			{HoldComplete[f[x_?NumericQ] := "\!\(x\)"]},
+			{HoldComplete[f[x_?NumericQ] := "\!\(x\)"]},
 			{HoldComplete["a \! b"]},
 			{HoldComplete["abc?\"def" + "a \! b"]},
 			{HoldComplete["a \! b"]}}
 	],
 	True,
 	TestID -> "held-expressions-allows-linear-syntax-in-strings-and-comments"
+]
+
+
+(* ::Text:: *)
+(*Scanning a single line containing tens of thousands of question-comment-opener tokens along with \! stays linear time on both the fast path and the fallback token scanner.*)
+
+
+VerificationTest[
+	Module[{repo = GitInit[heldTestPath["linear-time-scan"]], body, sFast, sFallback, t1, r1, t2, r2},
+		body = "{" <> StringRiffle[ConstantArray["\"?(*\"", 40000], ","] <> ", \"\\!\\(x\\)\"}";
+		sFast = body;
+		(* Prepending a nested comment bypasses $linearSyntaxFastSafe and exercises $linearSyntaxScanToken directly. *)
+		sFallback = "(* (* *) *) " <> body;
+		{t1, r1} = AbsoluteTiming[GitReadBlob[GitWriteBlob[repo, sFast], "HeldExpressions"]];
+		{t2, r2} = AbsoluteTiming[GitReadBlob[GitWriteBlob[repo, sFallback], "HeldExpressions"]];
+		GitClose[repo];
+		{MatchQ[r1, {HoldComplete[_List]}], MatchQ[r2, {HoldComplete[_List]}], t1 < 3, t2 < 3}
+	],
+	{True, True, True, True},
+	TestID -> "held-expressions-linear-time-on-many-question-comments"
 ]
 
 
@@ -207,18 +234,37 @@ VerificationTest[
 
 
 VerificationTest[
-	Module[{repo = GitInit[heldTestPath["choose-both-empty-args"]], base, ours, theirs, merged, text},
-		base = heldTestCommit[repo, <|"a.m" -> "Global`heldEmptyHead[1]"|>, {}, "base"];
-		ours = heldTestCommit[repo, <|"a.m" -> "Global`heldEmptyHead[]"|>, {base}, "ours"];
+	Module[{repo = GitInit[heldTestPath["choose-both-empty-args"]], base, ours, theirs, merged, text, called = False},
+		base = heldTestCommit[repo, <|"a.m" -> "Global`heldEmptyHead[1, 2]"|>, {}, "base"];
+		ours = heldTestCommit[repo, <|"a.m" -> "Global`heldEmptyHead[2]"|>, {base}, "ours"];
 		theirs = heldTestCommit[repo, <|"a.m" -> "Global`heldEmptyHead[1]"|>, {base}, "theirs"];
 		merged = GitMerge[repo, {ours, theirs}, None, "CommitMessage" -> "merge",
-			"ConflictFunctions" -> <|"a.m" -> "ChooseBothArguments"|>];
+			"ConflictFunctions" -> <|"a.m" -> Function[c, called = True; GitLink`Private`conflictHandler[c, "ChooseBothArguments"]]|>];
 		text = If[MatchQ[merged, _GitObject], GitReadBlob[GitFileBlob[repo, merged, "a.m"]], merged];
 		GitClose[repo];
-		ToExpression[text, InputForm, HoldComplete] === HoldComplete[Global`heldEmptyHead[]]
+		{called, ToExpression[text, InputForm, HoldComplete] === HoldComplete[Global`heldEmptyHead[]]}
 	],
-	True,
+	{True, True},
 	TestID -> "choose-both-arguments-empty-arguments"
+]
+
+
+VerificationTest[
+	Module[{repo = GitInit[heldTestPath["choose-both-indeterminate-msg"]], base, ours, theirs, merged, msgArgs = None},
+		base = heldTestCommit[repo, <|"a.m" -> "f[1]"|>, {}, "base"];
+		ours = heldTestCommit[repo, <|"a.m" -> "f[2]\nf[3]"|>, {base}, "ours"];
+		theirs = heldTestCommit[repo, <|"a.m" -> "f[4]"|>, {base}, "theirs"];
+		Internal`InheritedBlock[{Message},
+			Unprotect[Message];
+			Message[GitLink`Private`handleConflicts::incompatexprs, arg_] := (msgArgs = ToString[arg]; Null);
+			merged = GitMerge[repo, {ours, theirs}, None, "CommitMessage" -> "merge",
+				"ConflictFunctions" -> <|"a.m" -> "ChooseBothArguments"|>];
+		];
+		GitClose[repo];
+		{Head[merged], msgArgs}
+	],
+	{Failure, "f,Indeterminate,f"},
+	TestID -> "choose-both-arguments-incompatexprs-shows-indeterminate"
 ]
 
 

@@ -2,6 +2,15 @@
 
 This file lists the changes in each release of this fork of GitLink, newest first. Releases are named after their date, which is also their paclet version (a later release on the same date adds .1, .2 and so on). The changes in the first release are relative to the original GitLink of [WolframResearch/GitLink](https://github.com/WolframResearch/GitLink): its source, and GitLink-2019.11.26.01, the newest paclet built from it, called "the 2019 release" below (its last release on GitHub is GitLink-2018.07.20.01, from 2018).
 
+## Unreleased
+
+### Security
+
+- **Hardened `GitReadBlob[..., "HeldExpressions"]` and `"ChooseBothArguments"` / `"MergeLoad.m"`.**
+  - `heldWithoutLinearSyntax` now pre-scans text containing `\!` before calling `ToExpression`, refusing `\!` outside strings and comments before parsing so placeholder (`U+FDD0`) symbols and contexts cannot be interned and bypasses via context names, `MessageName`, `Slot`, `Get`/`Put`/`PutAppend`, `Information`, and syntax errors are rejected; it also recognizes `\[IndentingNewLine]` (`U+F3A3`) line continuations, checks symbol contexts in addition to names using `HoldAllComplete` inspection (so wildcard `UpValues` cannot fire), and conservatively refuses ambiguous prefix `?` forms (including rare `PatternTest` expressions such as `x_?"str"` or comments longer than 200 characters immediately after `?(*`, and unbalanced quotes or comments) in files that also contain `\!`. `GitReadBlob::linearsyntax` has been updated accordingly.
+  - `GitReadBlob[blob, "HeldExpressions"]` now returns `$Failed` when `ImportString` fails (such as for an unknown `CharacterEncoding`), rather than returning unevaluated ``GitLink`Private`heldWithoutLinearSyntax[$Failed]``.
+  - `"ChooseBothArguments"` and `"MergeLoad.m"` now keep the shared head held during validation, mismatch reporting, reconstruction, and formatting (so heads with definitions or compound heads are never evaluated), and preserve the head when a merge removes all arguments (writing `h[]` instead of `{}`). Long merged expressions formatted via `HoldComplete` now wrap slightly earlier with a 2-space continuation indent while parsing back to the same expression.
+
 ## 2026.12.17.1
 
 An update to 2026.12.17. GitResetRepo, which had a reference page but did nothing, now works like `git reset`, so GitLink can abandon a merge or cherry-pick that stopped on conflicts. The documentation is built again, with a search index, and every public symbol has a usage message. On Windows, GitAdd and GitReset accept paths with 8.3 short names, and the paclet now includes its license and those of the libraries built into it. Code written for 2026.12.17 keeps working: GitLink behaves as it did, except that GitResetRepo, which did nothing before, now works, that on Windows GitAdd and GitReset match paths with 8.3 short names, which matched nothing before, and that `?` shows usage messages.

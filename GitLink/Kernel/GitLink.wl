@@ -1629,6 +1629,7 @@ Catch[Module[{ancestor, our, their, repo, format, heads, head, aligned, merged},
 	If[Not @ MatchQ[DeleteDuplicates[heads], {HoldComplete[_]}],
 		(Message[handleConflicts::incompatexprs, Row[Replace[heads, {
 			HoldComplete[h_] :> StringTake[ToString[HoldComplete[h], InputForm], {14, -2}],
+			_Missing -> "Indeterminate",
 			other_ :> ToString[other, InputForm]}, {1}], ","]];
 		 Throw[$Failed, conflictHandler])];
 	head = First[heads];
@@ -1729,6 +1730,13 @@ a placeholder character before parsing, and restored in strings afterwards. It g
 with a \! outside of strings, or which could give a \! or a backslash in another way, or which has the placeholder
 already.
 
+When text contains \!, linearSyntaxOutsideStringsQ pre-scans it before ToExpression so \! outside strings and comments
+is refused before parsing (preventing placeholder symbol/context interning and bypasses via context names, MessageName,
+Slot, Get/Put/PutAppend, Information, or syntax errors). Because the lexer treats prefix ? before ", (*, or *) as raw
+Information syntax (not as a string or comment delimiter) even mid-line, the scanner conservatively refuses ? followed
+by ", an unclosed/long (* comment, or *) outside strings and comments when the text also contains \! — which includes
+rare PatternTest forms such as x_?"str".
+
 The parser joins the lines of a line continuation (a backslash at the end of a line, and the spaces and tabs at the
 start of the next one), also in the middle of an escape such as \:f7c1, so the text is checked with its line
 continuations removed too. Removing them can make new ones (from a backslash before one), so they are removed again,
@@ -1746,39 +1754,62 @@ $indentingNewLine = FromCharacterCode[16^^F3A3];
 $lineContinuation = "\\" ~~ ("\r\n" | "\n" | "\r" | $indentingNewLine) ~~ (" " | "\t") ...;
 $lineContinuationRounds = 8;
 $lineContinuationRegex = "\\\\(?:\\r\\n|[\\n\\r" <> $indentingNewLine <> "])[ \\t]*";
+(* Fast C-level match for ordinary files with balanced strings, non-nested/unsplit comments, and no \! or ambiguous ?
+   outside strings/comments. Any non-matching text (or PCRE error) falls back to the full token scanner below. *)
+$linearSyntaxFastSafe = RegularExpression[
+	"(?s)\\A(?:[^\"\\\\(?*]++|\\((?!\\*|\\\\)|\\*(?!\\)|\\\\)|\\\\(?![!\"\\\\])|\\?(?![ \\t\\\\\"\\(*?\\r\\n])|" <>
+	"\"(?:[^\"\\\\]++|\\\\.)*+\"|\\(\\*(?:[^*(]++|\\((?!\\*|\\\\)|\\*(?!\\)|\\\\))*+\\*\\))*+\\z"];
 $linearSyntaxScanToken = RegularExpression[
 	"\\\\\\\\!|\\\\\\\\|\\\\\"|\\\\!|" <>
-	"\\?+(?:[ \\t]|" <> $lineContinuationRegex <> ")*(?:\"|\\((?:" <> $lineContinuationRegex <> ")*\\*(?![^\\r\\n]*\\*\\)(?:[^\"\\r\\n]|$))|\\*(?:" <> $lineContinuationRegex <> ")*\\))|" <>
+	"\\?+(?:[ \\t]|" <> $lineContinuationRegex <> ")*(?:\"|\\((?:" <> $lineContinuationRegex <> ")*\\*(?![^\\r\\n]{0,200}\\*\\)(?:[^\"]|$))|\\*(?:" <> $lineContinuationRegex <> ")*\\))|" <>
 	"\\((?:" <> $lineContinuationRegex <> ")*\\*|\\*(?:" <> $lineContinuationRegex <> ")*\\)|\""];
 
 (* Returns True if text has \! outside strings and comments, or constructs that can desync quote/comment scanning. *)
 linearSyntaxOutsideStringsQ[text_String] :=
-	Catch[Module[{inString = False, commentDepth = 0},
-		Scan[
-			Function[tok,
-				Which[
-					inString,
-						If[tok === "\"" || (StringStartsQ[tok, "?"] && StringEndsQ[tok, "\""]), inString = False],
-					commentDepth > 0,
-						Which[
-							StringEndsQ[tok, "*"], commentDepth++,
-							StringEndsQ[tok, ")"], commentDepth--
-						],
-					tok === "\"",
-						inString = True,
-					StringStartsQ[tok, "("],
-						commentDepth = 1,
-					tok === "\\!" || tok === "\\\\!" || tok === "\\\"" || StringStartsQ[tok, "?"],
-						Throw[True, linearSyntaxOutsideStringsQ]
-				]
-			],
-			StringCases[text, $linearSyntaxScanToken]
-		];
-		inString || commentDepth > 0
-	], linearSyntaxOutsideStringsQ];
+	If[Quiet[TrueQ[StringMatchQ[text, $linearSyntaxFastSafe]]],
+		False,
+		Catch[Module[{inString = False, commentDepth = 0},
+			Scan[
+				Function[tok,
+					Which[
+						inString,
+							If[tok === "\"" || (StringStartsQ[tok, "?"] && StringEndsQ[tok, "\""]), inString = False],
+						commentDepth > 0,
+							Which[
+								StringEndsQ[tok, "*"], commentDepth++,
+								StringEndsQ[tok, ")"], commentDepth--
+							],
+						tok === "\"",
+							inString = True,
+						StringStartsQ[tok, "("],
+							commentDepth = 1,
+						tok === "\\!" || tok === "\\\\!" || tok === "\\\"" || StringStartsQ[tok, "?"],
+							Throw[True, linearSyntaxOutsideStringsQ]
+					]
+				],
+				StringCases[text, $linearSyntaxScanToken]
+			];
+			inString || commentDepth > 0
+		], linearSyntaxOutsideStringsQ]
+	];
+
+$linearSyntaxHasUpEvalSafeQ =
+	NameQ["System`Private`HasUpEvaluationsQ"] &&
+	MemberQ[Attributes[System`Private`HasUpEvaluationsQ], HoldAllComplete];
+
+SetAttributes[symbolHasPlaceholderQ, HoldAllComplete];
+symbolHasPlaceholderQ[sym_Symbol] :=
+	Replace[
+		If[$linearSyntaxHasUpEvalSafeQ && !TrueQ[System`Private`HasUpEvaluationsQ[sym]],
+			{Context[Unevaluated[sym]], SymbolName[Unevaluated[sym]]},
+			Quiet[Replace[Block[{sym}, {Context[sym], SymbolName[sym]}],
+				{p:{_String, _String} :> p, _ -> $Failed}]]],
+		{{ctx_String, name_String} :>
+			StringContainsQ[name, $linearSyntaxPlaceholder] || StringContainsQ[ctx, $linearSyntaxPlaceholder],
+		 _ :> False}];
 
 heldWithoutLinearSyntax[text_String] :=
-	Module[{joined, held},
+	Module[{joined, held, syms},
 		(* the text, and the text after each round of removing line continuations, until none are left, or for at most
 		   $lineContinuationRounds rounds *)
 		joined = NestWhileList[StringReplace[#, $lineContinuation -> ""]&, text, UnsameQ, 2, $lineContinuationRounds];
@@ -1788,20 +1819,12 @@ heldWithoutLinearSyntax[text_String] :=
 			Return[Missing["NotInert"]]];
 		held = ToExpression[StringReplace[text, "\\!" -> "\\:fdd0"], InputForm, HoldComplete];
 		If[StringContainsQ[text, "\\!"],
-			(* a \! outside of strings, which ends up in a symbol name, context, or Information pattern; inspect symbols
-			   with HoldAllComplete so even wildcard UpValues (_[sym] := ...) cannot fire. *)
-			If[!FreeQ[held, s_Symbol /; !MatchQ[HoldComplete[s], HoldComplete[_[___]]] &&
-					Function[sym,
-						Replace[
-							If[!TrueQ[System`Private`HasUpEvaluationsQ[sym]],
-								{Context[Unevaluated[sym]], SymbolName[Unevaluated[sym]]},
-								Quiet[Replace[Block[{sym}, {Context[sym], SymbolName[sym]}],
-									{p:{_String, _String} :> p, _ -> $Failed}]]],
-							{{ctx_String, name_String} :>
-								StringContainsQ[name, $linearSyntaxPlaceholder] ||
-								StringContainsQ[ctx, $linearSyntaxPlaceholder],
-							 _ :> False}],
-						HoldAllComplete][s]] ||
+			(* a \! outside of strings, which ends up in a symbol name, context, or Information pattern; check each
+			   distinct symbol once with HoldAllComplete so even wildcard UpValues (_[sym] := ...) cannot fire. *)
+			syms = DeleteDuplicates[Cases[held,
+				s_Symbol /; !MatchQ[HoldComplete[s], HoldComplete[_[___]]] :> HoldComplete[s],
+				{0, Infinity}, Heads -> True]];
+			If[AnyTrue[syms, Replace[#, HoldComplete[s_] :> symbolHasPlaceholderQ[s]]&] ||
 				!FreeQ[held, HoldPattern[Information[s_String, ___]] /;
 					!MatchQ[HoldComplete[s], HoldComplete[_[___]]] &&
 					StringContainsQ[s, "\"" | "(*" | "*)" | $linearSyntaxPlaceholder]],
