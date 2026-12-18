@@ -395,6 +395,7 @@ Block[{path, libraryDirectories, $LibraryPath = $LibraryPath, libname, libfile},
 		GL`GitCheckoutReference = glFunctionLoad[True, "GitCheckoutReference"];
 
 		GL`GitAddRemovePath = glFunctionLoad[True, "GitAddRemovePath"];
+		GL`GitResetRepo = glFunctionLoad[True, "GitResetRepo"];
 
 		GL`GitExpandTree = glFunctionLoad[False, "GitExpandTree"];
 		GL`GitWriteTree = glFunctionLoad[False, "GitWriteTree"];
@@ -1151,6 +1152,20 @@ GitReset[repo_GitRepo, path_String, OptionsPattern[]] :=
 GitReset[repo_GitRepo, All, opts:OptionsPattern[]] := GitReset[repo, "*", opts]
 GitReset[repo_GitRepo, paths:{___String}, opts:OptionsPattern[]] :=
 	Flatten[GitReset[repo, #, opts]& /@ paths]
+
+
+GitResetRepo::usage = "GitResetRepo[repo, ref] resets the current branch of repo (or a detached HEAD) to the commit \
+ref, and the index to match it.\nGitResetRepo[repo, ref, mode] resets the current branch to ref, and also the index \
+with mode \"Mixed\", the index and the working tree with \"Hard\", or neither with \"Soft\".";
+
+(* git reset --soft, --mixed or --hard, without paths. The mode's name is in any case, as in "HARD". *)
+GitResetRepo[repo_GitRepo, ref:(_String|_GitObject), mode_:"Mixed"] :=
+	With[{modeName = If[StringQ[mode], SelectFirst[{"Soft", "Mixed", "Hard"}, ToLowerCase[#] === ToLowerCase[mode]&], None]},
+		If[StringQ[modeName],
+			GL`GitResetRepo[repo["GitDirectory"], Replace[ref, obj_GitObject :> GitSHA[obj]], modeName],
+			Message[GitResetRepo::badmode, mode]; $Failed]
+	];
+GitResetRepo[___] := (Message[GitResetRepo::invalidarguments]; $Failed)
 
 
 (* ::Subsubsection::Closed:: *)

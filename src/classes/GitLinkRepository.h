@@ -64,6 +64,19 @@ public:
 	/// (sequencer/) alone.
 	void cleanupOperationState() const;
 
+	/// What git reset (git's remove_branch_state) does to end a merge, cherry-pick or revert in progress: what
+	/// cleanupOperationState does, and also removes MERGE_LABELS, moves an autostash that git merge --autostash left
+	/// (MERGE_AUTOSTASH) to the stash list, and removes sequencer/ if the cherry-pick or revert was the last of a
+	/// sequence. Rebases and bisects are left alone.
+	void removeBranchState() const;
+
+	/// Whether a file or directory (or with directory, a directory) exists at the path, which is in UTF-8 (as libgit2
+	/// gives paths)
+	static bool pathExists(const std::string& path, bool directory = false);
+
+	/// Removes the directory at the path, which is in UTF-8, if it is empty (as rmdir does). Whether it did.
+	static bool removeEmptyDirectory(const std::string& path);
+
 	bool checkoutHead(WolframLibraryData libData, const MLExpr& strategy, const MLExpr& notifyFlags);
 
 	void writeProperties(MLINK lnk, bool shortForm) const;
