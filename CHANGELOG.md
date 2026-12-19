@@ -2,6 +2,16 @@
 
 This file lists the changes in each release of this fork of GitLink, newest first. Releases are named after their date, which is also their paclet version (a later release on the same date adds .1, .2 and so on). The changes in the first release are relative to the original GitLink of [WolframResearch/GitLink](https://github.com/WolframResearch/GitLink): its source, and GitLink-2019.11.26.01, the newest paclet built from it, called "the 2019 release" below (its last release on GitHub is GitLink-2018.07.20.01, from 2018).
 
+## Unreleased
+
+### Security
+
+- **Hardened `GitReadBlob[..., "HeldExpressions"]` and the `"ChooseBothArguments"` / `"MergeLoad.m"` conflict functions.**
+  - `GitReadBlob[blob, "HeldExpressions"]` (and `"StandardNotebookMerge"`, `"ChooseBothArguments"`, and `"MergeLoad.m"`, which use the same reader) now refuse `\!` outside strings and comments even when it appears in context names, `MessageName`, `Slot`, `Get`/`Put`/`PutAppend`, `Information`, syntax errors, or across `\[IndentingNewLine]` (`U+F3A3`) line continuations, without firing wildcard `UpValues` on symbols in the parsed expression. Most of these cases are refused before parsing (avoiding interning placeholder symbols or contexts), while exotic prefix `?` forms such as `?;"` or `?1"` are refused after parsing without running code.
+  - Because Wolfram's lexer treats `?` before `"`, `(*`, or `*)` as raw `Information` syntax, a blob containing `\!` is now also refused with `GitReadBlob::linearsyntax` if it has unbalanced quotes or comments, or `?` outside strings/comments followed by `"`, `*)`, or a `(* ... *)` comment that spans multiple lines, exceeds 200 characters, or whose first `*)` is followed by `"` on the same line, with only spaces or tabs between (including rare `PatternTest` expressions such as `x_?"str"`). `GitReadBlob::linearsyntax` has been updated to name these triggers.
+  - `GitReadBlob[blob, "HeldExpressions"]` now returns `$Failed` when decoding the blob text fails (such as with an invalid `CharacterEncoding`), instead of returning an unevaluated internal expression.
+  - `"ChooseBothArguments"` and `"MergeLoad.m"` no longer evaluate the common head of the expressions being merged (including heads with definitions or compound heads), keep the head when a merge removes all arguments (writing `h[]` instead of `{}`), and format long merged expressions with a 2-space continuation indent and slightly earlier line breaks.
+
 ## 2026.12.17.1
 
 An update to 2026.12.17. GitResetRepo, which had a reference page but did nothing, now works like `git reset`, so GitLink can abandon a merge or cherry-pick that stopped on conflicts. The documentation is built again, with a search index, and every public symbol has a usage message. On Windows, GitAdd and GitReset accept paths with 8.3 short names, and the paclet now includes its license and those of the libraries built into it. Code written for 2026.12.17 keeps working: GitLink behaves as it did, except that GitResetRepo, which did nothing before, now works, that on Windows GitAdd and GitReset match paths with 8.3 short names, which matched nothing before, and that `?` shows usage messages.

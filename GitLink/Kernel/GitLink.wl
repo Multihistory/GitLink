@@ -1414,6 +1414,7 @@ With[{readblob = Replace[GL`GitReadBlob[#, blob, Quiet@OptionValue["PathNameHint
 		format === "HeldExpressions",
 			Module[{str},
 				str = ImportString[readblob["ByteString"], "Text", CharacterEncoding->encoding];
+				If[!StringQ[str], Throw[$Failed, GitReadBlob]];
 				(* The blob may come from anyone, so parsing it must not run code in it. *)
 				Replace[heldWithoutLinearSyntax[str], {
 					HoldComplete[args___] :> DeleteCases[Map[HoldComplete, Unevaluated[{args}]], _[Null]],
@@ -1626,9 +1627,12 @@ Catch[Module[{ancestor, our, their, repo, format, heads, head, aligned, merged},
 	heads = Replace[{ancestor, our, their},
 		{{HoldComplete[h_[___]]} :> HoldComplete[h], _ -> Missing["Indeterminate"]}, {1}];
 	If[Not @ MatchQ[DeleteDuplicates[heads], {HoldComplete[_]}],
-		(Message[handleConflicts::incompatexprs, Row[ReplacePart[heads,{_,0}->HoldForm], ","]];
+		(Message[handleConflicts::incompatexprs, Row[Replace[heads, {
+			HoldComplete[h_] :> StringTake[ToString[HoldComplete[h], InputForm], {14, -2}],
+			_Missing -> "Indeterminate",
+			other_ :> ToString[other, InputForm]}, {1}], ","]];
 		 Throw[$Failed, conflictHandler])];
-	head = heads[[1,1]];
+	head = First[heads];
 
 	(* trasform {HoldComplete[head[___]]} into {___HoldComplete} *)
 	{ancestor, our, their} = Replace[{ancestor, our, their},
@@ -1645,10 +1649,12 @@ Catch[Module[{ancestor, our, their, repo, format, heads, head, aligned, merged},
 				Message[handleConflicts::conflict]; Throw[$Failed, conflictHandler]) }, {1}]];
 
 	(* transform {___HoldComplete} back into HoldComplete[head[___]] *)
-	merged = head @@@ Thread[merged, HoldComplete];
+	merged = Replace[{head, If[merged === {}, HoldComplete[], Join @@ merged]},
+		{HoldComplete[h_], HoldComplete[args___]} :> HoldComplete[h[args]]];
 	(* create the merged file's contents, as a string *)
-	merged = Replace[merged, HoldComplete[arg_] :>
-		Block[{Internal`$ContextMarks=True}, ToString[Unevaluated[arg], InputForm, PageWidth -> 90]]];
+	merged = Block[{Internal`$ContextMarks = True},
+		StringReplace[ToString[merged, InputForm, PageWidth -> 90],
+			StartOfString ~~ "System`HoldComplete[" ~~ ("\n" | " ") ... ~~ body___ ~~ "]" ~~ EndOfString :> body]];
 
 	<|
 		"Blob" -> GitWriteBlob[repo, merged, "String"],
@@ -1724,6 +1730,15 @@ a placeholder character before parsing, and restored in strings afterwards. It g
 with a \! outside of strings, or which could give a \! or a backslash in another way, or which has the placeholder
 already.
 
+When text contains \!, linearSyntaxOutsideStringsQ pre-scans it before ToExpression so \! outside strings and comments
+is refused before parsing (preventing bypasses via context names, MessageName, Slot, Get/Put/PutAppend, Information,
+or syntax errors, and avoiding placeholder symbol/context interning in those cases). Because the lexer treats prefix ? before a quote or comment delimiter as raw Information syntax (not as a string
+or comment delimiter) even mid-line, the scanner conservatively refuses ? followed by a quote, a closing comment
+delimiter, or a multi-line, >200-character, or string-followed (* ... *) comment outside strings and comments when
+the text also contains \! — which includes rare PatternTest forms such as x_?"str". Exotic prefix ? Information
+forms starting with other punctuation or digits (such as ?;" or ?1") are refused after parsing by the Information
+check below without evaluating any code.
+
 The parser joins the lines of a line continuation (a backslash at the end of a line, and the spaces and tabs at the
 start of the next one), also in the middle of an escape such as \:f7c1, so the text is checked with its line
 continuations removed too. Removing them can make new ones (from a backslash before one), so they are removed again,
@@ -1737,28 +1752,95 @@ $linearSyntaxPlaceholder = FromCharacterCode[16^^FDD0];
 $linearSyntaxUnsafeText = RegularExpression[
 	"(?i)" <> $linearSyntaxStart <> "|" <> $linearSyntaxPlaceholder <>
 	"|\\\\(:f7c1|\\|00f7c1|:fdd0|\\|00fdd0|:005c|\\.5c|\\|00005c|134|\\[RawBackslash\\])"];
-$lineContinuation = "\\" ~~ ("\r\n" | "\n" | "\r") ~~ (" " | "\t") ...;
+$indentingNewLine = FromCharacterCode[16^^F3A3];
+$lineContinuation = "\\" ~~ ("\r\n" | "\n" | "\r" | $indentingNewLine) ~~ (" " | "\t") ...;
 $lineContinuationRounds = 8;
+$lineContinuationRegex = "\\\\(?:\\r\\n|[\\n\\r" <> $indentingNewLine <> "])[ \\t]*";
+(* Fast C-level match for ordinary files with balanced strings, non-nested/unsplit comments, and no \! or ambiguous ?
+   outside strings/comments. Any non-matching text (or PCRE error) falls back to the full token scanner below. *)
+$linearSyntaxFastSafe = RegularExpression[
+	"(?s)\\A(?:[^\"\\\\(?*]++|\\((?!\\*|\\\\)|\\*(?!\\)|\\\\)|\\\\(?![!\"\\\\])|\\?(?![ \\t\\\\\"\\(*?\\r\\n])|" <>
+	"\"(?:[^\"\\\\]++|\\\\.)*+\"|\\(\\*(?:[^*(]++|\\((?!\\*|\\\\)|\\*(?!\\)|\\\\))*+\\*\\))*+\\z"];
+$linearSyntaxScanToken = RegularExpression[
+	"\\\\\\\\!|\\\\\\\\|\\\\\"|\\\\!|" <>
+	"(?<!\\?)\\?++(?:[ \\t]++|" <> $lineContinuationRegex <> ")*+(?:\"|\\((?:" <> $lineContinuationRegex <> ")*\\*(?!(?>[^\\r\\n]{0,200}?\\*\\))[ \\t]*+(?:[^ \\t\"]|$))|\\*(?:" <> $lineContinuationRegex <> ")*\\))|" <>
+	"\\((?:" <> $lineContinuationRegex <> ")*\\*|\\*(?:" <> $lineContinuationRegex <> ")*\\)|\""];
+
+(* Returns True if text has \! outside strings and comments, or constructs that can desync quote/comment scanning. *)
+linearSyntaxOutsideStringsQ[text_String] :=
+	If[Quiet[TrueQ[StringMatchQ[text, $linearSyntaxFastSafe]]],
+		False,
+		Catch[Module[{inString = False, commentDepth = 0},
+			Scan[
+				Function[tok,
+					Which[
+						inString,
+							If[tok === "\"" || (StringStartsQ[tok, "?"] && StringEndsQ[tok, "\""]), inString = False],
+						commentDepth > 0,
+							Which[
+								StringEndsQ[tok, "*"], commentDepth++,
+								StringEndsQ[tok, ")"], commentDepth--
+							],
+						tok === "\"",
+							inString = True,
+						StringStartsQ[tok, "("],
+							commentDepth = 1,
+						tok === "\\!" || tok === "\\\\!" || tok === "\\\"" || StringStartsQ[tok, "?"],
+							Throw[True, linearSyntaxOutsideStringsQ]
+					]
+				],
+				Quiet[Check[StringCases[text, $linearSyntaxScanToken], Throw[True, linearSyntaxOutsideStringsQ]]]
+			];
+			inString || commentDepth > 0
+		], linearSyntaxOutsideStringsQ]
+	];
+
+$linearSyntaxHasUpEvalSafeQ =
+	MemberQ[Attributes[System`Private`HasUpEvaluationsQ], HoldAllComplete];
+
+SetAttributes[symbolHasPlaceholderQ, HoldAllComplete];
+symbolHasPlaceholderQ[sym_Symbol] :=
+	Replace[
+		If[$linearSyntaxHasUpEvalSafeQ && !TrueQ[System`Private`HasUpEvaluationsQ[sym]],
+			{Context[Unevaluated[sym]], SymbolName[Unevaluated[sym]]},
+			Quiet[Replace[
+				Internal`InheritedBlock[{Context, SymbolName},
+					Unprotect[Context, SymbolName];
+					SetAttributes[{Context, SymbolName}, HoldAllComplete];
+					{Context[sym], SymbolName[sym]}
+				],
+				{p:{_String, _String} :> p, _ -> $Failed}]]],
+		{{ctx_String, name_String} :>
+			StringContainsQ[name, $linearSyntaxPlaceholder] || StringContainsQ[ctx, $linearSyntaxPlaceholder],
+		 _ :> False}];
 
 heldWithoutLinearSyntax[text_String] :=
-	Module[{joined, held},
+	Module[{joined, held, syms},
 		(* the text, and the text after each round of removing line continuations, until none are left, or for at most
 		   $lineContinuationRounds rounds *)
 		joined = NestWhileList[StringReplace[#, $lineContinuation -> ""]&, text, UnsameQ, 2, $lineContinuationRounds];
 		If[AnyTrue[joined, StringContainsQ[#, $linearSyntaxUnsafeText]&] ||
-				StringContainsQ[Last[joined], $lineContinuation],
+				StringContainsQ[Last[joined], $lineContinuation] ||
+				(StringContainsQ[text, "\\!"] && linearSyntaxOutsideStringsQ[text]),
 			Return[Missing["NotInert"]]];
 		held = ToExpression[StringReplace[text, "\\!" -> "\\:fdd0"], InputForm, HoldComplete];
 		If[StringContainsQ[text, "\\!"],
+			(* a \! outside of strings, which ends up in a symbol name, context, or Information pattern; check each
+			   distinct symbol once with HoldAllComplete so even wildcard UpValues (_[sym] := ...) cannot fire. *)
+			syms = DeleteDuplicates[Cases[held,
+				s_Symbol /; !MatchQ[HoldComplete[s], HoldComplete[_[___]]] :> HoldComplete[s],
+				{0, Infinity}, Heads -> True]];
+			If[AnyTrue[syms, Replace[#, HoldComplete[s_] :> symbolHasPlaceholderQ[s]]&] ||
+				!FreeQ[held, HoldPattern[Information[s_String, ___]] /;
+					!MatchQ[HoldComplete[s], HoldComplete[_[___]]] &&
+					StringContainsQ[s, "\"" | "(*" | "*)" | $linearSyntaxPlaceholder]],
+				Return[Missing["NotInert"]]];
 			(* _String also matches expressions such as String[code], which StringReplace would evaluate. *)
-			held = held /. s_String /; StringQ[Unevaluated[s]] :> With[{restored = StringReplace[s,
-				{"\\:fdd0" :> "\\!", $linearSyntaxPlaceholder :> $linearSyntaxStart}]}, restored /; True];
-			(* a \! outside of strings, which ends up in a symbol *)
-			If[!FreeQ[held, s_Symbol /; AtomQ[Unevaluated[s]] &&
-					StringContainsQ[SymbolName[Unevaluated[s]], $linearSyntaxPlaceholder]],
-				Return[Missing["NotInert"]]]];
+			held = held /. s_String /; !MatchQ[HoldComplete[s], HoldComplete[_[___]]] :> With[{restored = StringReplace[s,
+				{"\\:fdd0" :> "\\!", $linearSyntaxPlaceholder :> $linearSyntaxStart}]}, restored /; True]];
 		held
-	]
+	];
+heldWithoutLinearSyntax[_] := $Failed;
 
 (*
 inertNotebook[str] gives the notebook expression in the notebook file contents str, as importing it in

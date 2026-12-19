@@ -75,7 +75,7 @@ GitLink`Private`conflictHandler::unknownmergetype = "\"`1`\" is not a known conf
 General::badsignature = "The value of the \"`1`\" option is not a valid signature. Use Automatic, the result of GitSignature, or an Association with string values for \"Name\" and \"Email\" and an optional DateObject for \"TimeStamp\".";
 
 (* review fixes, C++ *)
-GitReadBlob::linearsyntax = "GitReadBlob did not read the blob `1` as \"HeldExpressions\", as reading it could run code in it: it has linear syntax (\\!) outside of strings, or another way to write some.";
+GitReadBlob::linearsyntax = "GitReadBlob did not read the blob `1` as \"HeldExpressions\", as reading it could run code in it: it has linear syntax (\\!) outside of strings, another way to write \\ or \\!, or (in a blob containing \\!) a ? before a string or comment, or unbalanced quotes or comments.";
 GitReadBlob::toolarge = "The blob `1` has `2` bytes, which is more than GitReadBlob can read (2147483647 bytes).";
 GitMerge::inprogress = "GitMerge can't merge into the branch that is checked out while the repository's \"State\" is \"`1`\". Finish that operation first (e.g., commit a merge with GitCommit), or abort it (e.g., with git merge --abort).";
 
