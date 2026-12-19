@@ -31,6 +31,12 @@ commit[files_Association, parents_List, opts___] :=
 files[c_GitObject] :=
 	Association[#["Name"] -> GitReadBlob[#["Object"]]& /@ GitExpandTree[c]];
 
+(* The SHA of a commit with the given (ASCII) contents. This doesn't use StringToByteArray, or Hash of a string: for strings
+   that contain a character 0 and whose length is a multiple of 8, they overwrite other memory of the kernel (in Wolfram
+   12.1.1 to 15.0), which then crashed in a later test in about 1 of 70 runs. *)
+commitSHA[raw_String] :=
+	Hash[ByteArray[Join[ToCharacterCode["commit " <> ToString[StringLength[raw]]], {0}, ToCharacterCode[raw]]], "SHA1", "HexString"];
+
 (* For the working tree *)
 writeFile[name_String, content_String] :=
 	(Export[FileNameJoin[{$RepoDirectory, name}], content, "Text"]; GitAdd[$Repo, FileNameJoin[{$RepoDirectory, name}]]);
@@ -991,7 +997,7 @@ VerificationTest[
 				"committer Committer <committer@example.com> ", ToString[UnixTime[DateObject[{2021, 7, 1, 2, 59, 59}, TimeZone -> 0]]], " -0300\n",
 				"\n",
 				"commit"];
-			GitSHA[c] === Hash[StringToByteArray["commit " <> ToString[StringLength[raw]] <> FromCharacterCode[0] <> raw], "SHA1", "HexString"]
+			GitSHA[c] === commitSHA[raw]
 		], "Bare" -> True]
 	,
 	True
@@ -1028,13 +1034,12 @@ VerificationTest[
 			t = tree[<|"a" -> "a0"|>];
 			signature[date_] := <|"Name" -> "A", "Email" -> "a@example.com", "TimeStamp" -> date|>;
 			commitAt[date_] := GitCommit[$Repo, "m", t, None, "AuthorSignature" -> signature[date], "CommitterSignature" -> signature[date]];
-			sha[time_Integer, zone_String] := With[{raw = StringJoin[
-					"tree ", t[[1]], "\n",
-					"author A <a@example.com> ", ToString[time], " ", zone, "\n",
-					"committer A <a@example.com> ", ToString[time], " ", zone, "\n",
-					"\n",
-					"m"]},
-				Hash[StringToByteArray["commit " <> ToString[StringLength[raw]] <> FromCharacterCode[0] <> raw], "SHA1", "HexString"]];
+			sha[time_Integer, zone_String] := commitSHA[StringJoin[
+				"tree ", t[[1]], "\n",
+				"author A <a@example.com> ", ToString[time], " ", zone, "\n",
+				"committer A <a@example.com> ", ToString[time], " ", zone, "\n",
+				"\n",
+				"m"]];
 			{
 				GitSHA[commitAt[DateObject[{1970, 1, 1, 0, 0, 0}, TimeZone -> 0]]] === sha[0, "+0000"],
 				GitSHA[commitAt[DateObject[{2106, 2, 7, 6, 28, 15}, TimeZone -> 0]]] === sha[2^32 - 1, "+0000"],
