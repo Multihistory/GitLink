@@ -119,7 +119,9 @@ end saves can lose its cell groups.
 
 `master` requires the tests and the documentation build to pass, but they need the Wolfram Engine activation keys, which
 GitHub doesn't give to pull requests from forks. There, CI builds GitLink and packs the paclet, but doesn't start these
-jobs. GitHub shows their checks as "Expected", and the pull request can't be merged until a maintainer has CI run them:
+jobs. GitHub shows their checks as "Expected", and the pull request can't be merged until a maintainer has CI run them.
+(For somebody's first pull request here, GitHub starts nothing at all until a maintainer clicks "Approve workflows to
+run" in it. That run doesn't get the keys either, so the steps are the same.)
 
 1. If the pull request's branch is behind `master`, update it first. `master` requires that, and the update makes a new
    commit, which needs a run of its own. (CI also doesn't start for commits whose ci.yml is from before `pr/` branches.)
@@ -139,9 +141,10 @@ jobs. GitHub shows their checks as "Expected", and the pull request can't be mer
    ```
 
 CI then runs with the keys, and since it's the same commit, its results appear in the pull request. Runs started with
-"Run workflow" don't count, as GitHub ignores them for required checks. If a job of the `pr/` branch fails for a reason
-that isn't the pull request's, re-run it there, since a new run wouldn't make up for the failed one. A new commit in the
-pull request needs all of the steps again. Delete the `pr/` branch afterwards.
+"Run workflow" don't count, as GitHub ignores them for required checks. The builds and the packing run both there and in
+the pull request itself, and have to pass in both. If a job fails for a reason that isn't the pull request's, re-run it
+in the run where it failed, since a new run wouldn't make up for the failed one. A new commit in the pull request needs
+all of the steps again. Delete the `pr/` branch afterwards.
 
 #### Packing
 

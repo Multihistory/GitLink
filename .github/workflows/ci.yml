@@ -44,19 +44,24 @@ jobs:
         id: keys
         env:
           AVAILABLE: ${{ secrets.WOLFRAM_ACTIVATION_KEYS != '' }}
+          # (The same condition as in the job's name, which can't refer to this.)
+          FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           echo "available=${AVAILABLE}" >> "${GITHUB_OUTPUT}"
           if [[ "${AVAILABLE}" == true ]]; then exit 0; fi
           reason="The tests and the documentation build need the WOLFRAM_ACTIVATION_KEYS secret"
-          if [[ "${GITHUB_EVENT_NAME}" != pull_request ]]; then
-            echo "::error::${reason}, which isn't set, so they didn't run."
-            exit 1
-          fi
-          message="${reason}, which GitHub doesn't give to pull requests from forks, so they didn't start. The pull \
+          if [[ "${FROM_FORK}" == true ]]; then
+            message="${reason}, which GitHub doesn't give to pull requests from forks, so they didn't start. The pull \
           request can be merged after a maintainer has reviewed it and started them: see \"Testing pull requests from \
           forks\" in HowToBuild.md."
-          echo "::notice title=A maintainer has to start the tests and documentation build::${message}"
-          echo "${message}" >> "${GITHUB_STEP_SUMMARY}"
+            echo "::notice title=A maintainer has to start the tests and documentation build::${message}"
+            echo "${message}" >> "${GITHUB_STEP_SUMMARY}"
+          elif [[ "${GITHUB_REPOSITORY}" == Multihistory/GitLink ]]; then
+            echo "::error::${reason}, which isn't set, so they didn't start."
+            exit 1
+          else # a run in somebody's fork, which can do without them
+            echo "::warning::${reason}, which isn't set in this repository, so they didn't start."
+          fi
 
   build:
     name: Build ${{ matrix.system-id }}
