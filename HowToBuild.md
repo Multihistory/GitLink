@@ -115,6 +115,27 @@ Edit the pages in the kernel, with `Get` and `Export[file, notebook, "NB"]`, or 
 style sheets. Wolfram 15 doesn't have `FunctionPageStyles.nb` and `GuidePageStyles.nb`, so a page that its front
 end saves can lose its cell groups.
 
+#### Testing pull requests from forks
+
+`master` requires the tests and the documentation build to pass, but they need the Wolfram Engine activation keys, which
+GitHub doesn't give to pull requests from forks. There, these jobs fail without running anything, as "Needs a
+maintainer: ...", and the pull request can't be merged until a maintainer has CI run them:
+
+1. Review the changes first, including those to the tests, the scripts and `.github`. The run gives the keys to the pull
+   request's code, which could leak them, and a changed workflow could make a check pass without running the tests.
+2. Push the commit that you reviewed to a branch of this repository whose name starts with `pr/`, for example:
+
+   ```sh
+   git fetch origin pull/123/head
+   git show FETCH_HEAD  # check that it's the commit that you reviewed
+   git push origin FETCH_HEAD:refs/heads/pr/123
+   ```
+
+CI then runs with the keys, and since it's the same commit, its results count for the pull request. (Those of a run
+started with "Run workflow" don't: GitHub ignores them for required checks.) If a job fails for a reason that isn't the
+pull request's, re-run it in the same run. New commits need another push, and so does updating the pull request's branch
+from `master`, so do that first. Delete the `pr/` branch afterwards.
+
 #### Packing
 
 `scripts/pack-paclet.sh <version>` packs `GitLink` with the libraries in `GitLink/LibraryResources` into
