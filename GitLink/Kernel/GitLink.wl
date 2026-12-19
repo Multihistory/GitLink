@@ -1680,21 +1680,31 @@ Catch[Module[{ancestor, our, their, repo, merged, notebookSignedQ},
 
 	(* If any of the notebook files are signed, don't attempt the merge *)
 	notebookSignedQ[str_String] :=
-		StringLength[str] > 300 && StringContainsQ[StringTake[str, -300], "(* NotebookSignature"];
+		(* Look only after the last quote, as a multi-line string in a cell may show such a line. *)
+		StringContainsQ[StringReplace[StringDelete[str, RegularExpression["(?s)\\A.*\""]], {"\r\n" -> "\n", "\r" -> "\n"}],
+			StartOfLine ~~ "(* NotebookSignature " ~~ Except[WhitespaceCharacter] .. ~~ " *)" ~~ EndOfLine];
 	If[AnyTrue[{ancestor, our, their}, notebookSignedQ],
 		Message[handleConflicts::signednb]; Throw[$Failed, conflictHandler] ];
 
-	StandardNotebookBlock[
-		(* The notebooks may come from anyone, so they are not imported, which would run any code in them. *)
-		{ancestor, our, their} = inertNotebook /@ {ancestor, our, their};
-		If[MemberQ[{ancestor, our, their}, _Missing],
-			Message[handleConflicts::notinert]; Throw[$Failed, conflictHandler]];
-		If[MemberQ[{ancestor, our, their}, Except[_Notebook]],
-			Message[handleConflicts::gitreadbloberr]; Throw[$Failed, conflictHandler]];
+	Module[{bag = Internal`Bag[], parsedBag = Internal`Bag[], sourcesBag = Internal`Bag[]},
+		Block[{$createdSymbolsBag = bag, $parsedSymbolsBag = parsedBag, $sourceTextsBag = sourcesBag,
+				$allParsedSymbolsComplete = True},
+			Internal`WithLocalSettings[
+				Null,
+				(* Parse and merge the notebooks in HoldComplete so nothing in them is evaluated in the kernel. *)
+				{ancestor, our, their} = heldNotebook /@ {ancestor, our, their};
+				If[MemberQ[{ancestor, our, their}, _Missing],
+					Message[handleConflicts::notinert]; Throw[$Failed, conflictHandler]];
+				If[MemberQ[{ancestor, our, their}, Except[HoldComplete[Notebook[_List, ___]]]],
+					Message[handleConflicts::gitreadbloberr]; Throw[$Failed, conflictHandler]];
 
-		merged = NotebookMerge3`NotebookMerge3[ancestor, our, their];
-		If[!StringQ[merged],
-			Message[handleConflicts::nbmergefail]; Throw[$Failed, conflictHandler]];
+				merged = NotebookMerge3`NotebookMerge3[ancestor, our, their];
+				If[!StringQ[merged],
+					Message[handleConflicts::nbmergefail]; Throw[$Failed, conflictHandler]],
+				ancestor = our = their = None;
+				cleanupCreatedSymbols[bag, parsedBag, sourcesBag, $allParsedSymbolsComplete]
+			]
+		]
 	];
 
 	<|
@@ -1703,24 +1713,6 @@ Catch[Module[{ancestor, our, their, repo, merged, notebookSignedQ},
 	|>
 
 ], conflictHandler]
-
-
-(*
-StandardNotebookBlock[expr] processes expr in a way that hopefully minimizes gratuitous changes to
-notebook files processed during evaluation of expr.
-
-This prevents Infinity from becoming DirectedInfinity[1], option settings from reevaluating, and
-any unrecognized symbols are assumed to be in the System` context.
-*)
-SetAttributes[StandardNotebookBlock, HoldAllComplete];
-StandardNotebookBlock[expr_] := 
-	Block[{Rule, eRule, Infinity, $Context = "System`"},
-		SetAttributes[{Rule}, HoldRest];
-		(* Allow Rule to evaluate for some LHSs *)
-		Rule[name:(LinkProtocol | CharacterEncoding), value_] := eRule[name, value] /; $eRule =!= True;
-		eRule[name_, value_] := Block[{$eRule = True}, Rule[name, value]];
-		expr
-	]
 
 
 (*
@@ -1797,22 +1789,36 @@ linearSyntaxOutsideStringsQ[text_String] :=
 
 $linearSyntaxHasUpEvalSafeQ =
 	MemberQ[Attributes[System`Private`HasUpEvaluationsQ], HoldAllComplete];
+$hasAnyEvaluationsSafeQ =
+	MemberQ[Attributes[System`Private`HasAnyEvaluationsQ], HoldAllComplete];
+
+(* Test atomicity without calling AtomQ, which lacks HoldAllComplete and could fire a wildcard UpValue. *)
+SetAttributes[atomicQ, HoldAllComplete];
+atomicQ[_[___]] := False;
+atomicQ[_] := True;
+
+(* Reads {Context[sym], SymbolName[sym]} without triggering OwnValues, UpValues, or FormatValues,
+   including on Locked symbols. *)
+SetAttributes[safeSymbolContextName, HoldAllComplete];
+safeSymbolContextName[sym_Symbol] :=
+	If[$linearSyntaxHasUpEvalSafeQ && !TrueQ[System`Private`HasUpEvaluationsQ[sym]],
+		{Context[Unevaluated[sym]], SymbolName[Unevaluated[sym]]},
+		Quiet[Replace[
+			Internal`InheritedBlock[{Context, SymbolName},
+				Unprotect[Context, SymbolName];
+				SetAttributes[{Context, SymbolName}, HoldAllComplete];
+				{Context[sym], SymbolName[sym]}
+			],
+			{p:{_String, _String} :> p, _ -> $Failed}]]
+	];
 
 SetAttributes[symbolHasPlaceholderQ, HoldAllComplete];
 symbolHasPlaceholderQ[sym_Symbol] :=
-	Replace[
-		If[$linearSyntaxHasUpEvalSafeQ && !TrueQ[System`Private`HasUpEvaluationsQ[sym]],
-			{Context[Unevaluated[sym]], SymbolName[Unevaluated[sym]]},
-			Quiet[Replace[
-				Internal`InheritedBlock[{Context, SymbolName},
-					Unprotect[Context, SymbolName];
-					SetAttributes[{Context, SymbolName}, HoldAllComplete];
-					{Context[sym], SymbolName[sym]}
-				],
-				{p:{_String, _String} :> p, _ -> $Failed}]]],
-		{{ctx_String, name_String} :>
+	Replace[safeSymbolContextName[sym], {
+		{ctx_String, name_String} :>
 			StringContainsQ[name, $linearSyntaxPlaceholder] || StringContainsQ[ctx, $linearSyntaxPlaceholder],
-		 _ :> False}];
+		_ :> False
+	}];
 
 heldWithoutLinearSyntax[text_String] :=
 	Module[{joined, held, syms},
@@ -1843,117 +1849,139 @@ heldWithoutLinearSyntax[text_String] :=
 heldWithoutLinearSyntax[_] := $Failed;
 
 (*
-inertNotebook[str] gives the notebook expression in the notebook file contents str, as importing it in
-StandardNotebookBlock would, but without running any code in it. It gives $Failed if str is not a notebook, and
-Missing["NotInert"] if reading it could run code, rather than only rebuild the notebook from data.
-
-It must be used in StandardNotebookBlock, and its result must not leave it: the values of rules hold code only
-there, and evaluating the notebook outside of it would run that code.
-
-The code which runs in StandardNotebookBlock uses :> rather than -> for rules whose right-hand sides are to be
-evaluated, as Rule holds them there.
+heldNotebook[str] parses the notebook file contents str into HoldComplete[Notebook[...]] without running
+any code in it, refusing linear syntax (\!) outside strings with Missing["NotInert"] and non-notebook input
+with $Failed. Newly created unused symbols are cleaned up after merging (or immediately when heldNotebook is
+called standalone and fails).
 *)
-inertNotebook[str_String] :=
-	Module[{held},
-		held = Quiet[heldWithoutLinearSyntax[StringReplace[str, "\r\n" -> "\n"] (* as importing does *)]];
+$createdSymbolsBag = None;
+$parsedSymbolsBag = None;
+$sourceTextsBag = None;
+$allParsedSymbolsComplete = False;
+
+SetAttributes[unusedSymbolQ, HoldAllComplete];
+unusedSymbolQ[sym_Symbol] :=
+	$hasAnyEvaluationsSafeQ &&
+	!TrueQ[System`Private`HasAnyEvaluationsQ[sym]] &&
+	Attributes[sym] === {} &&
+	(* Creating a symbol which shadows another one gives it a shdw message. MessageName would evaluate in this pattern. *)
+	MatchQ[Quiet[Messages[sym]], {_[_[_[_, "shdw"]], _] ...}] &&
+	Quiet[DefaultValues[sym]] === {} &&
+	Quiet[FormatValues[sym]] === {} &&
+	Quiet[NValues[sym]] === {} &&
+	Quiet[Options[sym]] === {};
+
+unusedSymbolNameQ[name_String] :=
+	NameQ[name] && ToExpression[name, InputForm, unusedSymbolQ];
+
+collectHeldSymbols[expr_] :=
+	DeleteDuplicates[Cases[expr, s_Symbol /; atomicQ[s] :> HoldComplete[s], {0, Infinity}, Heads -> True]];
+
+$symbolTokenPattern =
+	((("`" | "") ~~ (LetterCharacter | "$") ~~ (LetterCharacter | DigitCharacter | "$") ... ~~ "`") ...) ~~
+	(LetterCharacter | "$") ~~ (LetterCharacter | DigitCharacter | "$") ...;
+
+sourceTokenSet[sources:{___String}] :=
+	AssociationThread[
+		DeleteDuplicates[Flatten[StringCases[sources, $symbolTokenPattern]]] -> True];
+
+(* For unparseable notebooks, match newly created symbol names against identifier tokens in the raw source
+   text (words inside strings and comments count too). Non-ASCII names are checked via their InputForm ASCII
+   escapes (including the context prefix when outside System`). *)
+symbolMentionedInSourcesQ[fullName_String, tokens_Association, sources:{___String}] :=
+	With[{pos = StringPosition[fullName, "`"]},
+		If[pos === {},
+			False,
+			With[{ctx = StringTake[fullName, pos[[-1, 1]]], name = StringDrop[fullName, pos[[-1, 1]]]},
+				Which[
+					StringContainsQ[fullName, $linearSyntaxPlaceholder], True,
+					KeyExistsQ[tokens, fullName], True,
+					ctx === "System`" && KeyExistsQ[tokens, name], True,
+					StringStartsQ[ctx, "System`"] && KeyExistsQ[tokens, StringDrop[ctx, 6] <> name], True,
+					StringContainsQ[fullName, RegularExpression["[^\\x00-\\x7F]"]],
+						With[{targets = Which[
+								ctx === "System`", {name},
+								StringStartsQ[ctx, "System`"], {fullName, StringDrop[fullName, 6]},
+								True, {fullName}]},
+							AnyTrue[targets, Function[t,
+								With[{ascii = StringTake[ToString[t, InputForm, CharacterEncoding -> "ASCII"], {2, -2}]},
+									AnyTrue[sources, StringContainsQ[#, ascii]&]
+								]]]
+						],
+					True, False
+				]
+			]
+		]
+	];
+
+cleanupCreatedSymbols[bag_, parsedBag_, sourcesBag_, completeQ_] :=
+	Module[{newNames, newSet, parsedSyms, parsedToRemove, remaining, sources, tokens, extraToRemove, toRemove},
+		newNames = DeleteDuplicates[Internal`BagPart[bag, All]];
+		If[newNames === {}, Return[Null]];
+		newSet = AssociationThread[newNames -> True];
+		parsedSyms = collectHeldSymbols[Internal`BagPart[parsedBag, All]];
+		parsedToRemove = DeleteCases[
+			Map[
+				Replace[#, HoldComplete[s_] :>
+					Replace[safeSymbolContextName[s], {
+						{ctx_String, name_String} /; KeyExistsQ[newSet, ctx <> name] && unusedSymbolQ[s] :> ctx <> name,
+						_ :> None
+					}]]&,
+				parsedSyms
+			],
+			None
+		];
+		extraToRemove = If[TrueQ[completeQ],
+			{},
+			remaining = Complement[newNames, parsedToRemove];
+			If[remaining === {},
+				{},
+				sources = StringReplace[Internal`BagPart[sourcesBag, All], $lineContinuation -> ""];
+				tokens = sourceTokenSet[sources];
+				Select[remaining, symbolMentionedInSourcesQ[#, tokens, sources] && unusedSymbolNameQ[#]&]
+			]
+		];
+		toRemove = Join[parsedToRemove, extraToRemove];
+		If[toRemove =!= {}, Quiet[Remove @@ toRemove]]
+	];
+
+heldNotebook[str_String] :=
+	If[$createdSymbolsBag =!= None,
+		heldNotebookCore[str],
+		Module[{bag = Internal`Bag[], parsedBag = Internal`Bag[], sourcesBag = Internal`Bag[],
+				result = $Failed, keep = False},
+			Block[{$createdSymbolsBag = bag, $parsedSymbolsBag = parsedBag, $sourceTextsBag = sourcesBag,
+					$allParsedSymbolsComplete = True},
+				Internal`WithLocalSettings[
+					Null,
+					result = heldNotebookCore[str];
+					If[MatchQ[result, HoldComplete[Notebook[_List, ___]]], keep = True],
+					If[!keep, cleanupCreatedSymbols[bag, parsedBag, sourcesBag, $allParsedSymbolsComplete]]
+				]
+			];
+			result
+		]
+	];
+
+heldNotebookCore[str_String] :=
+	Module[{held, parsed = False},
+		If[$sourceTextsBag =!= None, Internal`StuffBag[$sourceTextsBag, str]];
+		Internal`WithLocalSettings[
+			Null,
+			held = Block[{$Context = "System`", $NewSymbol = (Internal`StuffBag[$createdSymbolsBag, #2 <> #1]&)},
+				Quiet[heldWithoutLinearSyntax[StringReplace[str, "\r\n" -> "\n"] (* as importing does *)]]
+			];
+			If[MatchQ[held, _HoldComplete],
+				parsed = True;
+				Internal`StuffBag[$parsedSymbolsBag, held],
+				$allParsedSymbolsComplete = False
+			],
+			If[!parsed, $allParsedSymbolsComplete = False]
+		];
 		If[MissingQ[held], Return[held]];
 		held = Replace[held, h_HoldComplete :> DeleteCases[h, Null]];
-		Which[
-			!MatchQ[held, HoldComplete[Notebook[_List, ___]]], $Failed,
-			!inertExpressionQ[held], Missing["NotInert"],
-			True, ReleaseHold[held]
-		]
-	]
-
-
-(*
-inertExpressionQ[HoldComplete[expr]] tests whether evaluating expr in StandardNotebookBlock can only rebuild expr
-from data, without running code. Each part of expr which is evaluated must be a string, a number, a symbol without
-a value, CompressedData of such an expression, or an expression whose head is a symbol in $inertNotebookHeads
-(given with its context, unless it is System`), or Association, Rule or RuleDelayed.
-*)
-$inertNotebookHeads = {"ActionMenuBox", "AdjustmentBox", "AnimatorBox", "Arrow3DBox", "ArrowBox", "Axis3DBox",
-	"AxisBox", "BezierCurve3DBox", "BezierCurveBox", "BoxData", "BSplineCurve3DBox", "BSplineCurveBox",
-	"BSplineSurface3DBox", "ButtonBox", "Cell", "CellGroupData", "CheckboxBox", "CircleBox", "CMYKColor",
-	"ColorSetterBox", "ConeBox", "ConicHullRegion3DBox", "ConicHullRegionBox", "CounterBox", "CuboidBox",
-	"CylinderBox", "Directive", "DiskBox", "Dynamic", "DynamicBox", "DynamicModuleBox", "DynamicWrapperBox",
-	"ErrorBox", "EventHandlerTag", "FrontEnd`FileName", "FilledCurveBox", "FormBox", "FractionBox", "FrameBox",
-	"Function", "GeometricTransformation3DBox", "GeometricTransformationBox", "Graphics3DBox", "GraphicsBox",
-	"GraphicsComplex3DBox", "GraphicsComplexBox", "GraphicsData", "GraphicsGridBox", "GraphicsGroup3DBox",
-	"GraphicsGroupBox", "GrayLevel", "GridBox", "HexahedronBox", "HoldComplete", "Hue", "InputFieldBox", "Inset3DBox",
-	"InsetBox", "InterpretationBox", "Dataset`InterpretDataset", "InterpretTemplate", "ItemBox", "JoinedCurveBox",
-	"LabeledGraphicsBox", "Line3DBox", "LineBox", "List", "ListPickerBox", "LocatorBox", "LocatorPaneBox",
-	"MouseAppearanceTag", "NamespaceBox", "Notebook", "Opacity", "OpenerBox", "OptionValueBox", "OutputFormData",
-	"OverlayBox", "OverscriptBox", "PaneBox", "PanelBox", "PaneSelectorBox", "Point3DBox", "PointBox", "Polygon3DBox",
-	"PolygonBox", "PolyhedronBox", "PopupMenuBox", "PrismBox", "ProgressIndicatorBox", "PyramidBox", "RadicalBox",
-	"RadioButtonBox", "Raster3DBox", "RasterBox", "RawData", "RectangleBox", "RGBColor", "RotationBox", "RowBox",
-	"SetterBox", "Slider2DBox", "SliderBox", "SphereBox", "SqrtBox", "StyleBox", "StyleData", "SubscriptBox",
-	"SubsuperscriptBox", "SuperscriptBox", "TableViewBox", "TabViewBox", "TagBox", "TemplateBox", "TemplateSlot",
-	"TetrahedronBox", "Text3DBox", "TextBox", "TextData", "TogglerBox", "TooltipBox", "TubeBezierCurveBox", "TubeBox",
-	"TubeBSplineCurveBox", "UnderoverscriptBox", "UnderscriptBox", "ValueBox"};
-
-inertExpressionQ[held_HoldComplete] :=
-	Block[{$inertHeads = <||>},
-		Catch[Module[{stack = {held, {}}, expr},
-			While[stack =!= {},
-				{expr, stack} = stack;
-				Scan[(stack = {#, stack})&, Replace[evaluatedParts[expr], $Failed :> Throw[False, inertExpressionQ]]]
-			];
-			True
-		], inertExpressionQ]
-	]
-
-(* evaluatedParts[HoldComplete[expr]] gives the parts of expr which evaluating expr evaluates, each in HoldComplete,
-   if evaluating expr does nothing else but rebuild it from them. Otherwise, it gives $Failed. Patterns like _String
-   also match expressions such as String[...], which is why atoms are tested with AtomQ, without evaluating them. *)
-evaluatedParts[HoldComplete[atom:(_String | _Integer | _Real)]] /; AtomQ[Unevaluated[atom]] := {};
-evaluatedParts[HoldComplete[symbol_Symbol]] /; AtomQ[Unevaluated[symbol]] :=
-	If[StringStartsQ[SymbolName[Unevaluated[symbol]], "$"] || Quiet[OwnValues[symbol]] =!= {} ||
-		MemberQ[Attributes[symbol], Stub], $Failed, {}];
-evaluatedParts[HoldComplete[CompressedData[data_String]]] /; AtomQ[Unevaluated[data]] :=
-	Replace[Quiet[Uncompress[data, HoldComplete]], {uncompressed:HoldComplete[_] :> {uncompressed}, _ :> $Failed}];
-(* the tag of a TagBox in a Manipulate output, which has a value only with more arguments *)
-evaluatedParts[HoldComplete[Manipulate`InterpretManipulate[n_Integer]]] /; AtomQ[Unevaluated[n]] := {};
-(* Association evaluates its arguments, though it holds them. *)
-evaluatedParts[HoldComplete[Association[args___]]] := HoldComplete /@ Unevaluated[{args}];
-(* In StandardNotebookBlock, Rule holds its value, as RuleDelayed does, unless it is a CharacterEncoding or a
-   LinkProtocol setting. The value is checked as if it were evaluated if the left-hand side might evaluate to one
-   of those, or if it is a rule, which NotebookMerge3 might delete. *)
-evaluatedParts[HoldComplete[(Rule | RuleDelayed)[lhs_, rest___]]] :=
-	If[MatchQ[Unevaluated[lhs], CharacterEncoding | LinkProtocol | _CompressedData | _Rule | _RuleDelayed],
-		HoldComplete /@ Unevaluated[{lhs, rest}],
-		heldParts[{HoldComplete[lhs]}, HoldComplete /@ Unevaluated[{rest}]]];
-(* The same goes for the first argument of other heads which hold the rest of their arguments, if it is a rule or
-   CompressedData, which might evaluate to one. A Sequence in the first argument of a head which holds only that
-   one would take the rest of its arguments out of it. *)
-evaluatedParts[HoldComplete[head_Symbol[args___]]] /; AtomQ[Unevaluated[head]] && inertHeadQ[head] :=
-	With[{parts = HoldComplete /@ Unevaluated[{args}], attributes = Attributes[head]},
-		With[{first = Take[parts, Min[1, Length[parts]]], rest = Drop[parts, Min[1, Length[parts]]]},
-			Which[
-				MemberQ[attributes, HoldAllComplete], {},
-				MemberQ[attributes, HoldAll], heldParts[{}, parts],
-				MemberQ[attributes, HoldFirst],
-					If[MatchQ[first, {HoldComplete[_Sequence]}], $Failed, heldParts[rest, first]],
-				MemberQ[attributes, HoldRest] && !MatchQ[first, {HoldComplete[_Rule | _RuleDelayed | _CompressedData]}],
-					heldParts[first, rest],
-				True, parts
-			]]];
-evaluatedParts[_] := $Failed;
-
-(* Evaluate takes effect in arguments which are held, unless they are held completely. So does an Evaluate which a
-   Sequence splices into them, once the expression is evaluated again after a change, as NotebookMerge3 makes.
-   Unevaluated, and a Sequence in a Sequence, are not expected there either. *)
-heldParts[evaluated_List, held_List] :=
-	If[MemberQ[held, HoldComplete[_Evaluate | _Unevaluated | Sequence[___, _Evaluate | _Unevaluated | _Sequence, ___]]],
-		$Failed, evaluated];
-
-(* The heads in $inertNotebookHeads have no definitions, but check that none were given to them. *)
-SetAttributes[inertHeadQ, HoldAllComplete];
-inertHeadQ[head_Symbol] :=
-	Replace[$inertHeads[HoldComplete[head]], _Missing :> ($inertHeads[HoldComplete[head]] =
-		MemberQ[$inertNotebookHeads,
-			StringDelete[Context[Unevaluated[head]], StartOfString ~~ "System`"] <> SymbolName[Unevaluated[head]]] &&
-		DownValues[head] === {} && SubValues[head] === {} && FreeQ[Attributes[head], Stub])];
+		If[MatchQ[held, HoldComplete[Notebook[_List, ___]]], held, $Failed]
+	];
 
 
 (*
