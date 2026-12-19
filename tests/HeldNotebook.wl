@@ -23,11 +23,10 @@ withHeldFEMock[expr_] :=
 	Block[{UsingFrontEnd = Identity,
 			MathLink`CallFrontEnd = Function[req,
 				Replace[HoldComplete[req],
-					HoldComplete[Verbatim[Unevaluated][FrontEnd`NotebookToString[nb_, groups_]] | FrontEnd`NotebookToString[nb_, groups_]] :> (
+					HoldComplete[FrontEnd`NotebookToString[nb_, groups_]] :> (
 						$lastCapturedGroups = ToString[Unevaluated[groups], InputForm];
-						ToString[Unevaluated[nb], InputForm]
-					)],
-				HoldAllComplete]},
+						Block[{$Context = "HeldNbMock`", $ContextPath = {"System`"}}, ToString[Unevaluated[nb], InputForm]]
+					)]]},
 		expr
 	];
 
@@ -69,6 +68,7 @@ VerificationTest[
 			"Cell[Sequence[Evaluate[Global`heldNbHit = \"seq-eval\"]], \"Text\"],",
 			"Cell[BoxData[Global`heldNbWild], \"Output\"],",
 			"Cell[BoxData[Global`heldNbOwn], \"Output\"],",
+			"Cell[BoxData[heldNbMarkerNewSym], \"Output\"],",
 			"Cell[BoxData[CompressedData[\"", compCode, "\"]], \"Output\"]",
 			"}, Dynamic[Global`heldNbHit = \"group-dyn\"]]]",
 			"}, Background -> White, WindowTitle -> \"base\", ",
@@ -113,12 +113,12 @@ VerificationTest[
 			StringContainsQ[mergedText, "scroll-sub"],
 			StringContainsQ[mergedText, compCode],
 			StringContainsQ[mergedText, "heldNbWild"],
-			StringContainsQ[mergedText, "heldNbOwn"],
+			StringContainsQ[mergedText, "heldNbOwn"], StringContainsQ[mergedText, "BoxData[heldNbMarkerNewSym]"],
 			StringContainsQ[mergedGroups, "group-dyn"],
 			Head[bogusGroupRes],
 			hit}
 	],
-	{True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, Failure, False},
+	{True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, Failure, False},
 	TestID -> "held-notebook-merges-code-in-all-positions-without-evaluation"
 ]
 
@@ -357,9 +357,8 @@ VerificationTest[
 					MathLink`CallFrontEnd = Function[req,
 						ToExpression["HeldNbAdoptedPkg`fn[x_] := x + 1"];
 						Replace[HoldComplete[req],
-							HoldComplete[Verbatim[Unevaluated][FrontEnd`NotebookToString[nb_, ___]] | FrontEnd`NotebookToString[nb_, ___]] :>
-								ToString[Unevaluated[nb], InputForm]],
-						HoldAllComplete]},
+							HoldComplete[FrontEnd`NotebookToString[nb_, ___]] :>
+								ToString[Unevaluated[nb], InputForm]]]},
 				merged = GitMerge[repo, {ours, theirs}, None, "CommitMessage" -> "merge"];
 			];
 		];
@@ -448,6 +447,101 @@ VerificationTest[
 		{Failure, "UnresolvedConflicts", True},
 		True},
 	TestID -> "standard-notebook-merge-refuses-short-and-padded-signed-notebooks"
+]
+
+
+(* ::Text:: *)
+(*Cells which are the same (apart from their UUIDs) and nested groups with their open / closed states are all kept, different new states of the same group don't fail the merge, and a signature in any of the three versions is found.*)
+
+
+VerificationTest[
+	Module[{repo = GitInit[heldNbTestPath["structure"]], merge, dup, nested, group, signed,
+			signature = "\n(* NotebookSignature abc123 *)\n", res},
+		merge[base_, ours_, theirs_] := Module[{captured = None},
+			Block[{UsingFrontEnd = Identity,
+					MathLink`CallFrontEnd = Function[req,
+						Replace[HoldComplete[req], HoldComplete[FrontEnd`NotebookToString[Notebook[cells_, ___], groups_]] :> (
+							captured = {cells[[All, 1]], groups};
+							"MERGED")]]},
+				GitLink`Private`conflictHandler[
+					<|"Repo" -> repo, "OurFileName" -> "a.nb", "TheirFileName" -> "a.nb", "AncestorFileName" -> "a.nb",
+						"AncestorBlob" -> GitWriteBlob[repo, base], "OurBlob" -> GitWriteBlob[repo, ours],
+						"TheirBlob" -> GitWriteBlob[repo, theirs]|>,
+					"StandardNotebookMerge"]];
+			captured];
+		dup = "Notebook[{Cell[\"a\"], Cell[\"same\", ExpressionUUID -> \"1\"], Cell[\"b\"], Cell[\"same\", ExpressionUUID -> \"2\"]}]";
+		nested = "Notebook[{Cell[CellGroupData[{Cell[\"a\"], Cell[CellGroupData[{Cell[\"s\"], Cell[\"t\"]}, Closed]], Cell[CellGroupData[{Cell[\"u\"], Cell[\"b\"]}, {2}]]}, Open]]}]";
+		group[a_, b_, state_] := "Notebook[{Cell[CellGroupData[{Cell[\"" <> a <> "\"], Cell[\"" <> b <> "\"]}, " <> state <> "]]}]";
+		signed = {"Notebook[{Cell[\"a\"], Cell[\"b\"]}]", "Notebook[{Cell[\"ours\"], Cell[\"b\"]}]", "Notebook[{Cell[\"a\"], Cell[\"theirs\"]}]"};
+		res = {
+			merge[dup, StringReplace[dup, "\"a\"" -> "\"ours\""], StringReplace[dup, "\"b\"" -> "\"theirs\""]],
+			merge[nested, StringReplace[nested, "\"a\"" -> "\"ours\""], StringReplace[nested, "\"b\"" -> "\"theirs\""]],
+			First[merge[group["a", "b", "Open"], group["ours", "b", "Closed"], group["a", "theirs", "{2}"]]],
+			merge @@ signed,
+			Quiet[Table[merge @@ MapAt[# <> signature&, signed, i], {i, 3}], GitLink`Private`handleConflicts::signednb]};
+		GitClose[repo];
+		res
+	],
+	{{{"ours", "same", "theirs", "same"}, {}}, {{"ours", "s", "t", "u", "theirs"}, {Open, Closed, {2}}}, {"ours", "theirs"},
+		{{"ours", "theirs"}, {}}, {None, None, None}},
+	TestID -> "held-notebook-merge-keeps-structure"
+]
+
+
+(* ::Text:: *)
+(*A group closed on one side and deleted on the other, or closed differently on both, and a signature line shown in a cell don't prevent a merge.*)
+
+
+VerificationTest[
+	Module[{repo = GitInit[heldNbTestPath["metadata"]], merge, groups, shown, res},
+		merge[base_, ours_, theirs_] := Module[{captured = None},
+			Block[{UsingFrontEnd = Identity,
+					MathLink`CallFrontEnd = Function[req,
+						Replace[HoldComplete[req], HoldComplete[FrontEnd`NotebookToString[Notebook[cells_, opts___], groups_]] :> (
+							captured = {cells[[All, 1]], {opts}, groups};
+							"MERGED")]]},
+				GitLink`Private`conflictHandler[
+					<|"Repo" -> repo, "OurFileName" -> "a.nb", "TheirFileName" -> "a.nb", "AncestorFileName" -> "a.nb",
+						"AncestorBlob" -> GitWriteBlob[repo, base], "OurBlob" -> GitWriteBlob[repo, ours],
+						"TheirBlob" -> GitWriteBlob[repo, theirs]|>,
+					"StandardNotebookMerge"]];
+			captured];
+		groups[gs___] := "Notebook[{" <> StringRiffle[
+			("Cell[CellGroupData[{Cell[\"" <> #1 <> "\"], Cell[\"" <> #1 <> " text\"]}, " <> #2 <> "]]"& @@ #)& /@ {gs}, ", "] <> "}]";
+		shown[c1_, c2_] := "Notebook[{Cell[\"" <> c1 <> "\"], Cell[\"\\<\\\n(* NotebookSignature abc123 *)\n\\\n\\>\", \"Program\"], Cell[\"" <> c2 <> "\"]}]";
+		res = {
+			merge[groups[{"A", "Open"}, {"B", "Open"}], groups[{"A", "Closed"}, {"B", "Open"}], groups[{"B", "Open"}]],
+			merge[groups[{"A", "Open"}, {"B", "Open"}], groups[{"B", "Open"}], groups[{"A", "Closed"}, {"B", "Open"}]],
+			merge[groups[{"A", "Open"}, {"B", "Open"}], groups[{"A", "Closed"}, {"B", "Open"}], groups[{"A", "{2}"}, {"B", "Open"}]],
+			Replace[merge[shown["a", "c"], shown["ours", "c"], shown["a", "theirs"]], {{c1_, _, c3_}, __} :> {c1, c3}]};
+		GitClose[repo];
+		res
+	],
+	{{{"B", "B text"}, {}, {}}, {{"B", "B text"}, {}, {}}, {{"A", "A text", "B", "B text"}, {}, {Closed, Open}},
+		{"ours", "theirs"}},
+	TestID -> "held-notebook-merge-ignores-conflicting-metadata"
+]
+
+
+(* ::Text:: *)
+(*New symbols which have the same name as a visible one, such as Global`Tuples, get a shdw message when they're created. They are removed after the merge too, as they would shadow the visible ones.*)
+
+
+VerificationTest[
+	Module[{repo = GitInit[heldNbTestPath["shadow"]], before = Names["Global`Tuples"], nb, merged, after},
+		nb[a_, b_] := GitWriteBlob[repo,
+			"Notebook[{Cell[\"" <> a <> "\"], Cell[\"m\", CellTags -> {Global`Tuples}], Cell[\"" <> b <> "\"]}]"];
+		merged = Block[{UsingFrontEnd = Identity, MathLink`CallFrontEnd = Function[req, "MERGED"]},
+			GitLink`Private`conflictHandler[
+				<|"Repo" -> repo, "OurFileName" -> "a.nb", "TheirFileName" -> "a.nb", "AncestorFileName" -> "a.nb",
+					"AncestorBlob" -> nb["a", "b"], "OurBlob" -> nb["ours", "b"], "TheirBlob" -> nb["a", "theirs"]|>,
+				"StandardNotebookMerge"]];
+		after = Names["Global`Tuples"];
+		GitClose[repo];
+		{before, AssociationQ[merged], after}
+	],
+	{{}, True, {}},
+	TestID -> "held-notebook-merge-removes-new-shadowing-symbols"
 ]
 
 

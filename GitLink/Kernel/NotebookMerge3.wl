@@ -67,11 +67,12 @@ Catch[Module[{
 			NotebookTools`NotebookDiffDump`CONFLICT[reason_, left_, right_] :> Sequence[] }, {1}]
 	];
 
-	If[!MatchQ[patchedGroupIds, {___Integer}],
-		Throw[$Failed, "NotebookMerge3Conflict"]
-	];
-
-	patchedGroups = allGroups[[patchedGroupIds]];
+	(* If the states still conflict, for example because one side closed a group and the other deleted it, keep ours while
+	   they line up with the groups, or else let the Front End open all groups, instead of failing the merge. *)
+	patchedGroups = Which[
+		MatchQ[patchedGroupIds, {___Integer}], allGroups[[patchedGroupIds]],
+		Length[ancestorGroups] === Length[leftGroups] === Length[rightGroups], leftGroups,
+		True, {}];
 	If[!AllTrue[patchedGroups, validGroupStateHeldQ],
 		Throw[$Failed, "NotebookMerge3Conflict"]
 	];
@@ -85,12 +86,6 @@ Catch[Module[{
 	}]
 
 ], "NotebookMerge3Conflict"]
-
-NotebookMerge3[
-	a:Notebook[_List, ___],
-	l:Notebook[_List, ___],
-	r:Notebook[_List, ___]
-] := NotebookMerge3[HoldComplete[a], HoldComplete[l], HoldComplete[r]];
 
 
 splitHeld[h_HoldComplete] := List @@ Map[HoldComplete, h];
@@ -165,9 +160,6 @@ optionNameHeld[HoldComplete[(Rule | RuleDelayed)[lhs_Symbol, _]]] /; !MatchQ[Hol
 	];
 optionNameHeld[HoldComplete[(Rule | RuleDelayed)[lhs_String, _]]] /; !MatchQ[HoldComplete[lhs], HoldComplete[_[___]]] := lhs;
 optionNameHeld[HoldComplete[(Rule | RuleDelayed)[lhs_, _]]] := HoldComplete[lhs];
-
-SetAttributes[optionName, HoldAllComplete];
-optionName[r_] := optionNameHeld[HoldComplete[r]];
 
 combineOptionGroupHeld[name:("ScrollingOptions" | "PrintingOptions"),
 		rules:{HoldComplete[Rule[_, {((Rule | RuleDelayed)[_, _]) ...}]] ..}] /; Length[rules] > 1 :=
@@ -252,12 +244,7 @@ purgeBoxHeld[HoldComplete[Dynamic[expr_, mid___, opts:((_Rule | _RuleDelayed)..)
 	Replace[stripBoxOpts[HoldComplete[opts], cacheQ],
 		HoldComplete[o___] :> HoldComplete[Dynamic[expr, mid, o]]];
 
-(* Atomic Association values (e.g. TemplateBox arguments): use Normal so RuleDelayed entries are never evaluated. *)
-purgeBoxHeld[HoldComplete[a_Association], cacheQ_] /; AssociationQ[Unevaluated[a]] :=
-	Replace[purgeBoxHeld[HoldComplete @@ {Normal[a]}, cacheQ],
-		HoldComplete[rules_List] :> HoldComplete @@ {Association[rules]}];
-
-(* Non-atomic Association expressions (as parsed in HoldComplete by heldNotebook). *)
+(* Association expressions parsed in HoldComplete by heldNotebook stay non-atomic. *)
 purgeBoxHeld[HoldComplete[a:Association[elems___]], cacheQ_] /; !AssociationQ[Unevaluated[a]] :=
 	Replace[purgeHeldArgs[HoldComplete[elems], cacheQ],
 		HoldComplete[e___] :> HoldComplete[Association[e]]];
@@ -318,9 +305,6 @@ purgeBoxHeld[HoldComplete[h_Symbol[arg1_, mid___, opts:((_Rule | _RuleDelayed)..
 		{HoldComplete[a___], HoldComplete[o___]} :> HoldComplete[h[a, o]]];
 
 purgeBoxHeld[expr_HoldComplete, _] := expr;
-
-purgeBoxes[cells_List] :=
-	Replace[purgeBoxHeld[HoldComplete[#], True], HoldComplete[c_] :> c]& /@ cells;
 
 
 End[];

@@ -14,28 +14,11 @@ runMerge3[a_, l_, r_] :=
 		Block[{UsingFrontEnd = Identity,
 				MathLink`CallFrontEnd = Function[expr,
 					Replace[HoldComplete[expr],
-						HoldComplete[Verbatim[Unevaluated][FrontEnd`NotebookToString[nb_, groups_]] | FrontEnd`NotebookToString[nb_, groups_]] :> (
+						HoldComplete[FrontEnd`NotebookToString[nb_, groups_]] :> (
 							captured = HoldComplete[nb, groups];
 							"MERGED"
-						)],
-					HoldAllComplete]},
+						)]]},
 			result = NotebookMerge3`NotebookMerge3[HoldComplete[a], HoldComplete[l], HoldComplete[r]];
-		];
-		{result, captured}
-	];
-
-(* Exercises the direct Notebook[...] overload (with pre-built Notebook expressions). *)
-runMerge3Direct[a_, l_, r_] :=
-	Module[{captured = None, result},
-		Block[{UsingFrontEnd = Identity,
-				MathLink`CallFrontEnd = Function[expr,
-					Replace[HoldComplete[expr],
-						HoldComplete[Verbatim[Unevaluated][FrontEnd`NotebookToString[nb_, groups_]] | FrontEnd`NotebookToString[nb_, groups_]] :> (
-							captured = HoldComplete[nb, groups];
-							"MERGED"
-						)],
-					HoldAllComplete]},
-			result = NotebookMerge3`NotebookMerge3[a, l, r];
 		];
 		{result, captured}
 	];
@@ -167,11 +150,10 @@ VerificationTest[
 			Block[{UsingFrontEnd = Identity,
 					MathLink`CallFrontEnd = Function[expr,
 						Replace[HoldComplete[expr],
-							HoldComplete[Verbatim[Unevaluated][FrontEnd`NotebookToString[nb_, groups_]] | FrontEnd`NotebookToString[nb_, groups_]] :> (
+							HoldComplete[FrontEnd`NotebookToString[nb_, groups_]] :> (
 								c1 = HoldComplete[nb, groups];
 								"MERGED"
-							)],
-						HoldAllComplete]},
+							)]]},
 				r1 = NotebookMerge3`NotebookMerge3[nbA, nbL, nbR];
 				r2 = NotebookMerge3`NotebookMerge3[nbC1, nbC2, nbC3];
 			];
@@ -296,11 +278,11 @@ VerificationTest[
 
 
 (* ::Subsection:: *)
-(*Scoped purgeBoxes*)
+(*Scoped purgeBoxHeld*)
 
 
 (* ::Text:: *)
-(*purgeBoxes strips ExpressionUUID and ImageSizeCache only from Cell and box option positions (keeping ImageSizeCache on StyleData cells), without mutating rules inside held code arguments or evaluating held expressions.*)
+(*purgeBoxHeld strips ExpressionUUID and ImageSizeCache only from Cell and box option positions (keeping ImageSizeCache on StyleData cells), without mutating rules inside held code arguments or evaluating held expressions.*)
 
 
 VerificationTest[
@@ -399,11 +381,10 @@ VerificationTest[
 				Block[{UsingFrontEnd = Identity,
 						MathLink`CallFrontEnd = Function[expr,
 							Replace[HoldComplete[expr],
-								HoldComplete[Verbatim[Unevaluated][FrontEnd`NotebookToString[nb_, groups_]] | FrontEnd`NotebookToString[nb_, groups_]] :> (
+								HoldComplete[FrontEnd`NotebookToString[nb_, groups_]] :> (
 									cap = HoldComplete[nb, groups];
 									"MERGED"
-								)],
-							HoldAllComplete]},
+								)]]},
 					res = NotebookMerge3`NotebookMerge3[nbA, nbL, nbR];
 				];
 				{res, cap}
@@ -415,10 +396,10 @@ VerificationTest[
 				Cell[BoxData[sa /. DynamicBox[expr_, opts___] :>
 					DynamicBox[expr, ImageSizeCache -> {cache, {0., cache}}, opts]], "Output"],
 				Cell[last, "Text"]}];
-		rSa = First @ runMerge3Direct[
-			mkSaNb["a", 10., "b"],
-			mkSaNb["ours", 12., "b"],
-			mkSaNb["a", 14., "theirs"]];
+		rSa = First @ parseAndMerge[
+			ToString[mkSaNb["a", 10., "b"], InputForm],
+			ToString[mkSaNb["ours", 12., "b"], InputForm],
+			ToString[mkSaNb["a", 14., "theirs"], InputForm]];
 		rTab = First @ runMerge3[
 			Notebook[{Cell["a", "Text"], Cell[BoxData[TabViewBox[{1 -> DynamicBox["x", ImageSizeCache -> {10., {0., 10.}}]}]], "Output"], Cell["b", "Text"]}],
 			Notebook[{Cell["ours", "Text"], Cell[BoxData[TabViewBox[{1 -> DynamicBox["x", ImageSizeCache -> {11., {0., 11.}}]}]], "Output"], Cell["b", "Text"]}],
@@ -449,7 +430,7 @@ VerificationTest[
 			Notebook[{Cell["ours", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> {1 + Dynamic[100, ImageSizeCache -> {11., {0., 11.}}]}]], "Output"], Cell["b", "Text"]}],
 			Notebook[{Cell["a", "Text"], Cell[BoxData[GraphicsBox[{}, ImageSize -> {1 + Dynamic[100, ImageSizeCache -> {12., {0., 12.}}]}]], "Output"], Cell["theirs", "Text"]}]
 		];
-		rAssoc = First @ runMerge3Direct[
+		rAssoc = First @ runMerge3[
 			Notebook[{Cell["a", "Text"], Cell[BoxData[TemplateBox[<|"b" -> DynamicBox["x", ImageSizeCache -> {10., {0., 10.}}]|>, "T"]], "Output"], Cell["b", "Text"]}],
 			Notebook[{Cell["ours", "Text"], Cell[BoxData[TemplateBox[<|"b" -> DynamicBox["x", ImageSizeCache -> {11., {0., 11.}}]|>, "T"]], "Output"], Cell["b", "Text"]}],
 			Notebook[{Cell["a", "Text"], Cell[BoxData[TemplateBox[<|"b" -> DynamicBox["x", ImageSizeCache -> {12., {0., 12.}}]|>, "T"]], "Output"], Cell["theirs", "Text"]}]
@@ -485,7 +466,7 @@ VerificationTest[
 
 
 (* ::Text:: *)
-(*purgeBoxes short-circuits subtrees that contain neither ImageSizeCache nor ExpressionUUID, avoiding per-coordinate traversal of large vector graphics.*)
+(*purgeBoxHeld short-circuits subtrees that contain neither ImageSizeCache nor ExpressionUUID, avoiding per-coordinate traversal of large vector graphics.*)
 
 
 VerificationTest[

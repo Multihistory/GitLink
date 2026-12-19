@@ -275,9 +275,8 @@ VerificationTest[
 		Block[{UsingFrontEnd = Identity,
 				MathLink`CallFrontEnd = Function[expr,
 					Replace[HoldComplete[expr],
-						HoldComplete[Verbatim[Unevaluated][FrontEnd`NotebookToString[nb_, ___]] | FrontEnd`NotebookToString[nb_, ___]] :>
-							ToString[Unevaluated[nb], InputForm]],
-					HoldAllComplete]},
+						HoldComplete[FrontEnd`NotebookToString[nb_, ___]] :>
+							ToString[Unevaluated[nb], InputForm]]]},
 			result = GitMerge[repo, {"ours", "theirs"}, None, "CommitMessage" -> "merge"];
 		];
 		mergedText = If[MatchQ[result, _GitObject], GitReadBlob[GitFileBlob[repo, result, "notebook.nb"]], ""];

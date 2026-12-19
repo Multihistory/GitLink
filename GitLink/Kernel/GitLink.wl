@@ -1680,7 +1680,8 @@ Catch[Module[{ancestor, our, their, repo, merged, notebookSignedQ},
 
 	(* If any of the notebook files are signed, don't attempt the merge *)
 	notebookSignedQ[str_String] :=
-		StringContainsQ[StringReplace[str, {"\r\n" -> "\n", "\r" -> "\n"}],
+		(* Look only after the last quote, as a multi-line string in a cell may show such a line. *)
+		StringContainsQ[StringReplace[StringDelete[str, RegularExpression["(?s)\\A.*\""]], {"\r\n" -> "\n", "\r" -> "\n"}],
 			StartOfLine ~~ "(* NotebookSignature " ~~ Except[WhitespaceCharacter] .. ~~ " *)" ~~ EndOfLine];
 	If[AnyTrue[{ancestor, our, their}, notebookSignedQ],
 		Message[handleConflicts::signednb]; Throw[$Failed, conflictHandler] ];
@@ -1863,7 +1864,8 @@ unusedSymbolQ[sym_Symbol] :=
 	$hasAnyEvaluationsSafeQ &&
 	!TrueQ[System`Private`HasAnyEvaluationsQ[sym]] &&
 	Attributes[sym] === {} &&
-	Quiet[Messages[sym]] === {} &&
+	(* Creating a symbol which shadows another one gives it a shdw message. MessageName would evaluate in this pattern. *)
+	MatchQ[Quiet[Messages[sym]], {_[_[_[_, "shdw"]], _] ...}] &&
 	Quiet[DefaultValues[sym]] === {} &&
 	Quiet[FormatValues[sym]] === {} &&
 	Quiet[NValues[sym]] === {} &&
