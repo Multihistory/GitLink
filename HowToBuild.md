@@ -121,20 +121,28 @@ end saves can lose its cell groups.
 GitHub doesn't give to pull requests from forks. There, these jobs fail without running anything, as "Needs a
 maintainer: ...", and the pull request can't be merged until a maintainer has CI run them:
 
-1. Review the changes first, including those to the tests, the scripts and `.github`. The run gives the keys to the pull
+1. If the pull request's branch is behind `master`, update it first. `master` requires that, and the update makes a new
+   commit, which needs a run of its own. (CI also doesn't start for commits whose ci.yml is from before `pr/` branches.)
+2. Review the changes, including those to the tests, the scripts and `.github`. The run gives the keys to the pull
    request's code, which could leak them, and a changed workflow could make a check pass without running the tests.
-2. Push the commit that you reviewed to a branch of this repository whose name starts with `pr/`, for example:
+3. Fetch the latest commit of the pull request (#123 here), and compare its hash to that of the commit you reviewed:
 
    ```sh
    git fetch origin pull/123/head
-   git show FETCH_HEAD  # check that it's the commit that you reviewed
-   git push origin FETCH_HEAD:refs/heads/pr/123
+   git rev-parse FETCH_HEAD
    ```
 
-CI then runs with the keys, and since it's the same commit, its results count for the pull request. (Those of a run
-started with "Run workflow" don't: GitHub ignores them for required checks.) If a job fails for a reason that isn't the
-pull request's, re-run it in the same run. New commits need another push, and so does updating the pull request's branch
-from `master`, so do that first. Delete the `pr/` branch afterwards.
+4. Push it to a branch of this repository whose name starts with `pr/`:
+
+   ```sh
+   git push --force origin FETCH_HEAD:refs/heads/pr/123
+   ```
+
+CI then runs with the keys, and since it's the same commit, its results count for the pull request. The failed "Needs a
+maintainer: ..." checks stay there, but they don't block merging, and re-running them doesn't help. Runs started with
+"Run workflow" don't count, as GitHub ignores them for required checks. If a job of the `pr/` branch fails for a reason
+that isn't the pull request's, re-run it there, since a new run wouldn't make up for the failed one. A new commit in the
+pull request needs all of the steps again. Delete the `pr/` branch afterwards.
 
 #### Packing
 
