@@ -118,8 +118,8 @@ end saves can lose its cell groups.
 #### Testing pull requests from forks
 
 `master` requires the tests and the documentation build to pass, but they need the Wolfram Engine activation keys, which
-GitHub doesn't give to pull requests from forks. There, these jobs fail without running anything, as "Needs a
-maintainer: ...", and the pull request can't be merged until a maintainer has CI run them:
+GitHub doesn't give to pull requests from forks. There, CI builds GitLink and packs the paclet, but doesn't start these
+jobs. GitHub shows their checks as "Expected", and the pull request can't be merged until a maintainer has CI run them:
 
 1. If the pull request's branch is behind `master`, update it first. `master` requires that, and the update makes a new
    commit, which needs a run of its own. (CI also doesn't start for commits whose ci.yml is from before `pr/` branches.)
@@ -138,8 +138,7 @@ maintainer: ...", and the pull request can't be merged until a maintainer has CI
    git push --force origin FETCH_HEAD:refs/heads/pr/123
    ```
 
-CI then runs with the keys, and since it's the same commit, its results count for the pull request. The failed "Needs a
-maintainer: ..." checks stay there, but they don't block merging, and re-running them doesn't help. Runs started with
+CI then runs with the keys, and since it's the same commit, its results appear in the pull request. Runs started with
 "Run workflow" don't count, as GitHub ignores them for required checks. If a job of the `pr/` branch fails for a reason
 that isn't the pull request's, re-run it there, since a new run wouldn't make up for the failed one. A new commit in the
 pull request needs all of the steps again. Delete the `pr/` branch afterwards.
