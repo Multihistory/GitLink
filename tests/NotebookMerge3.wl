@@ -228,7 +228,7 @@ VerificationTest[
 
 
 (* ::Text:: *)
-(*purgeOpts strips WindowSize, WindowMargins, and FrontEndVersion at the top-level notebook option level and inside StyleDefinitions -> Notebook[...], without evaluating held RHSs or mutating rules inside NotebookDynamicExpression, NotebookEventActions, or TaggingRules.*)
+(*purgeHeldOpts strips WindowSize, WindowMargins, FrontEndVersion, and ExpressionUUID at the top-level notebook option level and inside StyleDefinitions -> Notebook[...], without evaluating held RHSs or mutating rules inside NotebookDynamicExpression, NotebookEventActions, or TaggingRules.*)
 
 
 VerificationTest[
