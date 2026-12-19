@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    # pr/** is for running CI with the activation keys on a commit of a pull request from a fork (see "Testing pull
+    # requests from forks" in HowToBuild.md).
+    branches: [master, "pr/**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -25,6 +27,42 @@ env:
   WOLFRAM_SDK_IMAGE: wolframresearch/wolframengine:15.0@sha256:3ac08d6aaa33e6dccdda38d14cf8a7e5c22cc84d037a1a7562900914a487ef65
 
 jobs:
+  # The docs and test jobs need the activation keys, which GitHub doesn't give to pull requests from forks. There, these
+  # jobs are skipped, the checks they would make, which master requires, stay "Expected", and the pull request can't be
+  # merged until a maintainer has had CI run with the keys. This job says so (in its name, too).
+  #
+  # GitHub counts a skipped job as passed, so a skipped job must not have the name of a required check. That's why docs
+  # and test have a matrix, and a name that doesn't use it: GitHub adds the matrix values to the name of a job that runs,
+  # e.g. "Test (Wolfram 15.0, Linux)", but not to that of a skipped one, which is only "Test".
+  keys:
+    name: "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'A maintainer has to start the tests and documentation build' || 'Check for activation keys' }}"
+    runs-on: ubuntu-24.04
+    outputs:
+      available: ${{ steps.keys.outputs.available }}
+    steps:
+      - name: Check for activation keys
+        id: keys
+        env:
+          AVAILABLE: ${{ secrets.WOLFRAM_ACTIVATION_KEYS != '' }}
+          # (The same condition as in the job's name, which can't refer to this.)
+          FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          echo "available=${AVAILABLE}" >> "${GITHUB_OUTPUT}"
+          if [[ "${AVAILABLE}" == true ]]; then exit 0; fi
+          reason="The tests and the documentation build need the WOLFRAM_ACTIVATION_KEYS secret"
+          if [[ "${FROM_FORK}" == true ]]; then
+            message="${reason}, which GitHub doesn't give to pull requests from forks, so they didn't start. The pull \
+          request can be merged after a maintainer has reviewed it and started them: see \"Testing pull requests from \
+          forks\" in HowToBuild.md."
+            echo "::notice title=A maintainer has to start the tests and documentation build::${message}"
+            echo "${message}" >> "${GITHUB_STEP_SUMMARY}"
+          elif [[ "${GITHUB_REPOSITORY}" == Multihistory/GitLink ]]; then
+            echo "::error::${reason}, which isn't set, so they didn't start."
+            exit 1
+          else # a run in somebody's fork, which can do without them
+            echo "::warning::${reason}, which isn't set in this repository, so they didn't start."
+          fi
+
   build:
     name: Build ${{ matrix.system-id }}
     runs-on: ${{ matrix.runner }}
@@ -160,36 +198,28 @@ jobs:
           if-no-files-found: error
 
   docs:
+    # "Build documentation (Linux)" when it runs (see the keys job)
     name: Build documentation
+    needs: keys
+    if: needs.keys.outputs.available == 'true'
     runs-on: ubuntu-24.04
     # The build takes a few minutes. Its front end could hang, so it also has a hard time limit below.
     timeout-minutes: 30
-    outputs:
-      built: ${{ steps.build.outputs.built }}
+    strategy:
+      matrix:
+        system: [Linux]
     steps:
-      - name: Check for activation keys
-        id: keys
+      - &mask-keys
+        name: Mask activation keys
         env:
           WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
         run: |
-          if [ -n "${WOLFRAM_ACTIVATION_KEYS}" ]; then
-            # GitHub masks the whole secret, but not each key in it.
-            for key in ${WOLFRAM_ACTIVATION_KEYS}; do echo "::add-mask::${key}"; done
-            echo "available=true" >> "${GITHUB_OUTPUT}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            # Otherwise the release would get the unbuilt pages, which have no search index.
-            echo "::error::The WOLFRAM_ACTIVATION_KEYS secret is not set, and releases need the built documentation."
-            exit 1
-          else
-            echo "::warning::The WOLFRAM_ACTIVATION_KEYS secret is not set, so the paclet gets the unbuilt documentation."
-          fi
+          # GitHub masks the whole secret, but not each key in it.
+          for key in ${WOLFRAM_ACTIVATION_KEYS}; do echo "::add-mask::${key}"; done
 
       - uses: actions/checkout@v7
-        if: steps.keys.outputs.available == 'true'
 
       - name: Build documentation
-        id: build
-        if: steps.keys.outputs.available == 'true'
         env:
           WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
         # In the 15.0 image of the tests (WOLFRAM_SDK_IMAGE), run as the test job runs it. PacletDocumentationBuild
@@ -200,10 +230,8 @@ jobs:
             -c "scripts/activate-wolfram-engine.sh &&
               timeout -s KILL 20m wolframscript -file scripts/build-docs.wls build/documentation;
               status=\$?; chown -R $(id -u):$(id -g) build; exit \$status"
-          echo "built=true" >> "${GITHUB_OUTPUT}"
 
       - uses: actions/upload-artifact@v7
-        if: steps.build.outputs.built == 'true'
         with:
           name: documentation
           path: build/documentation
@@ -212,6 +240,8 @@ jobs:
   paclet:
     name: Pack paclet
     needs: [build, docs]
+    # Also pack without the built documentation, so that pull requests from forks get a paclet to try.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -244,16 +274,16 @@ jobs:
           echo "Paclet version: ${version}"
 
       - uses: actions/download-artifact@v8
-        if: needs.docs.outputs.built == 'true'
+        if: needs.docs.result == 'success'
         with:
           name: documentation
           path: build/documentation
 
       - name: Pack
         env:
-          DOCS_BUILT: ${{ needs.docs.outputs.built }}
+          DOCS_RESULT: ${{ needs.docs.result }}
         run: |
-          if [[ "${DOCS_BUILT}" == true ]]; then
+          if [[ "${DOCS_RESULT}" == success ]]; then
             documentation=(--documentation build/documentation/Documentation)
           elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             echo "::error::The documentation wasn't built, and releases need it."
@@ -265,7 +295,7 @@ jobs:
             "${documentation[@]}"
 
       - name: Check documentation
-        if: needs.docs.outputs.built == 'true'
+        if: needs.docs.result == 'success'
         run: |
           # The built pages and both search indexes: Wolfram 12 (and perhaps 13 and 14, which haven't been tried) can't
           # read SearchIndex, and makes its own from Index.
@@ -285,57 +315,45 @@ jobs:
           if-no-files-found: error
 
   test:
-    name: Test (Wolfram ${{ matrix.wolfram }}, Linux)
-    needs: paclet
+    # "Test (Wolfram 15.0, Linux)" etc. when it runs (see the keys job)
+    name: Test
+    needs: [keys, paclet]
+    # (Without !cancelled(), a failed docs job, which paclet needs, would skip this job too.)
+    if: ${{ !cancelled() && needs.paclet.result == 'success' && needs.keys.outputs.available == 'true' }}
     runs-on: ubuntu-24.04
     # The tests take a few minutes; don't let a hung kernel hold the runner for GitHub's default of 6 hours.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
+        wolfram: ["Wolfram 15.0", "Wolfram 12.3.0", "Wolfram 12.1.1"]
+        system: [Linux]
+        # These add an image to each of the jobs above, which doesn't change its name.
         include:
           # (The same image as WOLFRAM_SDK_IMAGE, which the matrix can't refer to.) The images have no git, which the
           # comparisons of GitResetRepo with git reset in tests/ResetRepo.wl need (2.32 or later), so the test installs
           # it in this one, whose Ubuntu 24.04 has git 2.43, and requires it. (The Ubuntu 18.04 of the older images has
           # git 2.17, which is too old.)
-          - wolfram: "15.0"
+          - wolfram: "Wolfram 15.0"
             image: wolframresearch/wolframengine:15.0@sha256:3ac08d6aaa33e6dccdda38d14cf8a7e5c22cc84d037a1a7562900914a487ef65
             git: true
-          - wolfram: "12.3.0"
+          - wolfram: "Wolfram 12.3.0"
             image: wolframresearch/wolframengine:12.3.0@sha256:55ce7644a52be4ff654a15959c186f421a64c48b3d11e62de054a42c23113255
           # The last release of 12.1, the oldest version GitLink supports. (There's no 12.1.0 image, and the image's
           # 12.1 tag is this same image.)
-          - wolfram: "12.1.1"
+          - wolfram: "Wolfram 12.1.1"
             image: wolframresearch/wolframengine:12.1.1@sha256:a223ae461687967e466b8c03d721ac96567ac6fde6eb4a09318531dbeef43ca0
     steps:
-      - name: Check for activation keys
-        id: keys
-        env:
-          WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
-        run: |
-          if [ -n "${WOLFRAM_ACTIVATION_KEYS}" ]; then
-            # GitHub masks the whole secret, but not each key in it.
-            for key in ${WOLFRAM_ACTIVATION_KEYS}; do echo "::add-mask::${key}"; done
-            echo "available=true" >> "${GITHUB_OUTPUT}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            # Otherwise the release job would publish a paclet that no kernel has tested.
-            echo "::error::The WOLFRAM_ACTIVATION_KEYS secret is not set, and releases need the kernel tests."
-            exit 1
-          else
-            echo "::warning::The WOLFRAM_ACTIVATION_KEYS secret is not set, so the kernel tests are skipped."
-          fi
+      - *mask-keys
 
       - uses: actions/checkout@v7
-        if: steps.keys.outputs.available == 'true'
 
       - uses: actions/download-artifact@v8
-        if: steps.keys.outputs.available == 'true'
         with:
           name: paclet
           path: build/paclet
 
       - name: Test
-        if: steps.keys.outputs.available == 'true'
         env:
           WOLFRAM_ACTIVATION_KEYS: ${{ secrets.WOLFRAM_ACTIVATION_KEYS }}
         # The Wolfram Engine image runs with docker run rather than as the job's container, because the actions can't
