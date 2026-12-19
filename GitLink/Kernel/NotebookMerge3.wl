@@ -10,63 +10,141 @@ $ContextPath = Append[DeleteCases[$ContextPath, "NotebookTools`"], "NotebookTool
 
 
 NotebookMerge3[
-	Notebook[aCells_List, aOpts___],
-	Notebook[lCells_List, lOpts___],
-	Notebook[rCells_List, rOpts___]
-]:=
+	HoldComplete[Notebook[aCells_List, aOpts___]],
+	HoldComplete[Notebook[lCells_List, lOpts___]],
+	HoldComplete[Notebook[rCells_List, rOpts___]]
+] :=
 Catch[Module[{
-		ancestorOpts,leftOpts,rightOpts,
-		ancestorCells,leftCells,rightCells,
-		ancestorGroups,leftGroups,rightGroups,
-		patchedCells,patchedOpts,patchedGroups},
+		aOptList, lOptList, rOptList,
+		ancestorOpts, leftOpts, rightOpts,
+		ancestorCells, leftCells, rightCells,
+		ancestorGroups, leftGroups, rightGroups,
+		patchedCellIds, allCells, patchedCells,
+		patchedOptIds, allOpts, patchedOpts,
+		patchedGroupIds, allGroups, patchedGroups},
 
-	If[!MatchQ[{aOpts}, OptionsPattern[]] || !MatchQ[{lOpts}, OptionsPattern[]] || !MatchQ[{rOpts}, OptionsPattern[]],
+	aOptList = flattenOptsHeld[HoldComplete[aOpts]];
+	lOptList = flattenOptsHeld[HoldComplete[lOpts]];
+	rOptList = flattenOptsHeld[HoldComplete[rOpts]];
+	If[!AllTrue[aOptList, validHeldOptQ] || !AllTrue[lOptList, validHeldOptQ] || !AllTrue[rOptList, validHeldOptQ],
 		Throw[$Failed, "NotebookMerge3Conflict"]
 	];
 
-	ancestorOpts = sortOpts @ purgeOpts @ deduplicateOpts[{aOpts}];
-	leftOpts = sortOpts @ deduplicateOpts[{lOpts}];
-	rightOpts = sortOpts @ purgeOpts @ deduplicateOpts[{rOpts}];
+	ancestorOpts = sortOptsHeld @ purgeOptsHeld @ deduplicateOptsHeld[aOptList];
+	leftOpts = sortOptsHeld @ deduplicateOptsHeld[lOptList];
+	rightOpts = sortOptsHeld @ purgeOptsHeld @ deduplicateOptsHeld[rOptList];
 
-	ancestorCells = purgeBoxes @ FlattenCellGroups[aCells];
-	leftCells = purgeBoxes @ FlattenCellGroups[lCells];
-	rightCells = purgeBoxes @ FlattenCellGroups[rCells];
+	ancestorCells = purgeBoxHeld[#, True]& /@ flattenCellGroupsHeld[HoldComplete[aCells]];
+	leftCells = purgeBoxHeld[#, True]& /@ flattenCellGroupsHeld[HoldComplete[lCells]];
+	rightCells = purgeBoxHeld[#, True]& /@ flattenCellGroupsHeld[HoldComplete[rCells]];
 
-	ancestorGroups = cellGroupStates[aCells];
-	leftGroups = cellGroupStates[lCells];
-	rightGroups = cellGroupStates[rCells];
+	ancestorGroups = cellGroupStatesHeld[HoldComplete[aCells]];
+	leftGroups = cellGroupStatesHeld[HoldComplete[lCells]];
+	rightGroups = cellGroupStatesHeld[HoldComplete[rCells]];
 
-	patchedCells = ApplyPatch[ancestorCells, MultiAlignmentPatch[ancestorCells, leftCells, rightCells]];
-	patchedOpts = ApplyPatch[ancestorOpts, MultiAlignmentPatch[ancestorOpts, leftOpts, rightOpts]];
-	patchedGroups = ApplyPatch[ancestorGroups, MultiAlignmentPatch[ancestorGroups, leftGroups, rightGroups]];
+	{patchedCellIds, allCells} = patchHeldLists[ancestorCells, leftCells, rightCells];
+	{patchedOptIds, allOpts} = patchHeldLists[ancestorOpts, leftOpts, rightOpts];
+	{patchedGroupIds, allGroups} = patchHeldLists[ancestorGroups, leftGroups, rightGroups];
 
-	If[!MatchQ[patchedCells, {___Cell}] || !MatchQ[patchedOpts, OptionsPattern[]] ||
-			Length[deduplicateOpts[patchedOpts]] =!= Length[Flatten[patchedOpts]],
+	If[!MatchQ[patchedCellIds, {___Integer}] || !MatchQ[patchedOptIds, {___Integer}],
+		Throw[$Failed, "NotebookMerge3Conflict"]
+	];
+
+	patchedCells = allCells[[patchedCellIds]];
+	patchedOpts = allOpts[[patchedOptIds]];
+
+	If[!MatchQ[patchedCells, {HoldComplete[_Cell] ...}] ||
+			!AllTrue[patchedOpts, validHeldOptQ] ||
+			!DuplicateFreeQ[optionNameHeld /@ patchedOpts],
 		Throw[$Failed, "NotebookMerge3Conflict"]
 	];
 
 	(* Open / close grouping conflicts are easier to resolve *)
-	If[!FreeQ[patchedGroups, _NotebookTools`NotebookDiffDump`CONFLICT],
+	If[!FreeQ[patchedGroupIds, _NotebookTools`NotebookDiffDump`CONFLICT],
 		(*Message[NotebookMerge3::groupingautofix];*)
-		patchedGroups = Replace[patchedGroups, {
+		patchedGroupIds = Replace[patchedGroupIds, {
 			NotebookTools`NotebookDiffDump`CONFLICT[reason_, left_List, right_] :> Sequence @@ left,
 			NotebookTools`NotebookDiffDump`CONFLICT[reason_, left_, right_] :> Sequence[] }, {1}]
 	];
 
-	If[!MatchQ[patchedGroups, {(Open | Closed | Reverse | Automatic | {(_Integer?IntegerQ) ...} | _Dynamic) ...}],
+	If[!MatchQ[patchedGroupIds, {___Integer}],
 		Throw[$Failed, "NotebookMerge3Conflict"]
 	];
 
-	(* return the string for the merged notebook *)
-	If[StringQ[#], #, $Failed]& @ UsingFrontEnd[MathLink`CallFrontEnd[
-		FrontEnd`NotebookToString[Notebook[patchedCells, Sequence @@ patchedOpts], patchedGroups]]]
+	patchedGroups = allGroups[[patchedGroupIds]];
+	If[!AllTrue[patchedGroups, validGroupStateHeldQ],
+		Throw[$Failed, "NotebookMerge3Conflict"]
+	];
+
+	(* Return the string for the merged notebook without evaluating any notebook contents in the kernel. *)
+	Replace[{joinHeld[patchedCells], joinHeld[patchedOpts], joinHeld[patchedGroups]}, {
+		{HoldComplete[cs___], HoldComplete[os___], HoldComplete[gs___]} :>
+			(If[StringQ[#], #, $Failed]&)[UsingFrontEnd[MathLink`CallFrontEnd[
+				Unevaluated[FrontEnd`NotebookToString[Notebook[{cs}, os], {gs}]]]]],
+		_ :> $Failed
+	}]
 
 ], "NotebookMerge3Conflict"]
+
+NotebookMerge3[
+	a:Notebook[_List, ___],
+	l:Notebook[_List, ___],
+	r:Notebook[_List, ___]
+] := NotebookMerge3[HoldComplete[a], HoldComplete[l], HoldComplete[r]];
+
+
+splitHeld[h_HoldComplete] := List @@ Map[HoldComplete, h];
+joinHeld[hs_List] := Join[HoldComplete[], Sequence @@ hs];
+
+flattenOptsHeld[HoldComplete[]] := {};
+flattenOptsHeld[h_HoldComplete] :=
+	Join @@ Map[
+		Replace[#, {
+			HoldComplete[{inner___}] :> flattenOptsHeld[HoldComplete[inner]],
+			other_ :> {other}
+		}]&,
+		splitHeld[h]
+	];
+
+validHeldOptQ[HoldComplete[(Rule | RuleDelayed)[_, _]]] := True;
+validHeldOptQ[_] := False;
+
+validGroupStateHeldQ[HoldComplete[Open | Closed | Reverse | Automatic | _Dynamic]] := True;
+validGroupStateHeldQ[HoldComplete[{ints___}]] :=
+	AllTrue[splitHeld[HoldComplete[ints]],
+		MatchQ[#, HoldComplete[n_Integer] /; !MatchQ[HoldComplete[n], HoldComplete[_[___]]]]&];
+validGroupStateHeldQ[_] := False;
+
+flattenCellHeld[HoldComplete[Cell[CellGroupData[{cs__Cell}, ___], ___]]] :=
+	Join @@ Map[flattenCellHeld, splitHeld[HoldComplete[cs]]];
+flattenCellHeld[h_HoldComplete] := {h};
+
+flattenCellGroupsHeld[HoldComplete[{cs__Cell}]] :=
+	Join @@ Map[flattenCellHeld, splitHeld[HoldComplete[cs]]];
+flattenCellGroupsHeld[HoldComplete[{}]] := {};
+flattenCellGroupsHeld[HoldComplete[{cs___}]] := splitHeld[HoldComplete[cs]];
+
+cellGroupStatesHeld[HoldComplete[{cs___}]] :=
+	Join @@ Prepend[Map[cellGroupStatesHeld, splitHeld[HoldComplete[cs]]], {}];
+cellGroupStatesHeld[HoldComplete[Cell[CellGroupData[{cs___}, state_]]]] :=
+	Prepend[Join @@ Prepend[Map[cellGroupStatesHeld, splitHeld[HoldComplete[cs]]], {}], HoldComplete[state]];
+cellGroupStatesHeld[_] := {};
+
+(* Diff and patch held lists using opaque integer IDs so NotebookTools never touches notebook expressions. *)
+patchHeldLists[{}, {}, {}] := {{}, {}};
+patchHeldLists[ancestor_List, left_List, right_List] :=
+	Module[{all, ids, aIds, lIds, rIds, patched},
+		all = DeleteDuplicates[Join[ancestor, left, right]];
+		ids = AssociationThread[all -> Range[Length[all]]];
+		{aIds, lIds, rIds} = Map[Lookup[ids, #]&, {ancestor, left, right}];
+		patched = ApplyPatch[aIds, MultiAlignmentPatch[aIds, lIds, rIds]];
+		{patched, all}
+	];
 
 
 $hasUpEvaluationsSafeQ = MemberQ[Attributes[System`Private`HasUpEvaluationsQ], HoldAllComplete];
 
-heldSymbolName[HoldComplete[s_Symbol]] /; $hasUpEvaluationsSafeQ && !System`Private`HasUpEvaluationsQ[s] :=
+heldSymbolName[HoldComplete[s_Symbol]] /; $hasUpEvaluationsSafeQ && !TrueQ[System`Private`HasUpEvaluationsQ[s]] :=
 	SymbolName[Unevaluated[s]];
 heldSymbolName[HoldComplete[s_Symbol]] :=
 	Internal`InheritedBlock[{SymbolName},
@@ -76,7 +154,7 @@ heldSymbolName[HoldComplete[s_Symbol]] :=
 	];
 
 optionNameHeld[HoldComplete[(Rule | RuleDelayed)[lhs_Symbol, _]]] /; !MatchQ[HoldComplete[lhs], HoldComplete[_[___]]] :=
-	With[{pair = If[$hasUpEvaluationsSafeQ && !System`Private`HasUpEvaluationsQ[lhs],
+	With[{pair = If[$hasUpEvaluationsSafeQ && !TrueQ[System`Private`HasUpEvaluationsQ[lhs]],
 			{Context[Unevaluated[lhs]], SymbolName[Unevaluated[lhs]]},
 			Internal`InheritedBlock[{Context, SymbolName},
 				Unprotect[Context, SymbolName];
@@ -91,39 +169,44 @@ optionNameHeld[HoldComplete[(Rule | RuleDelayed)[lhs_, _]]] := HoldComplete[lhs]
 SetAttributes[optionName, HoldAllComplete];
 optionName[r_] := optionNameHeld[HoldComplete[r]];
 
-combineOptionGroup[name:("ScrollingOptions" | "PrintingOptions"), rules:{Rule[_, {(_Rule | _RuleDelayed) ...}] ..}] /; Length[rules] > 1 :=
+combineOptionGroupHeld[name:("ScrollingOptions" | "PrintingOptions"),
+		rules:{HoldComplete[Rule[_, {((Rule | RuleDelayed)[_, _]) ...}]] ..}] /; Length[rules] > 1 :=
 	With[{head = If[name === "ScrollingOptions", ScrollingOptions, PrintingOptions]},
 		Replace[
-			Join[HoldComplete[], Sequence @@ DeleteDuplicatesBy[
-				List @@ Map[HoldComplete, Join @@ Replace[HoldComplete @@ rules, Rule[_, {sub___}] :> HoldComplete[sub], {1}]],
+			joinHeld[DeleteDuplicatesBy[
+				splitHeld[Join @@ Replace[joinHeld[rules], Rule[_, {sub___}] :> HoldComplete[sub], {1}]],
 				optionNameHeld
 			]],
-			HoldComplete[items___] :> Rule[head, {items}]
+			HoldComplete[items___] :> HoldComplete[Rule[head, {items}]]
 		]
 	];
-combineOptionGroup[_, rules_List] := First[rules];
+combineOptionGroupHeld[_, rules_List] := First[rules];
 
 (* Keep only the first effective rule for duplicate notebook options, while combining duplicate
    ScrollingOptions and PrintingOptions sub-option lists (keeping the first rule per sub-option, without
    evaluating sub-option rules). *)
-deduplicateOpts[opts_List] :=
-	KeyValueMap[combineOptionGroup, GroupBy[Flatten[opts], optionName]];
+deduplicateOptsHeld[opts:{___HoldComplete}] :=
+	KeyValueMap[combineOptionGroupHeld, GroupBy[opts, optionNameHeld]];
 
-sortOpts[opts_List] :=
-	SortBy[opts, {optionName}];
+sortOptsHeld[opts:{___HoldComplete}] :=
+	SortBy[opts, {optionNameHeld}];
 
-(* Purge ephemeral notebook/stylesheet options only at notebook option positions, keeping held RHSs unevaluated. *)
+(* Purge ephemeral notebook/stylesheet options only at notebook option positions, keeping everything in HoldComplete. *)
+purgeHeldOpts[HoldComplete[]] := HoldComplete[];
 purgeHeldOpts[held_HoldComplete] :=
-	Replace[
-		DeleteCases[held, (Rule | RuleDelayed)[WindowMargins | WindowSize | FrontEndVersion, _], {1}],
-		(r:(Rule | RuleDelayed))[StyleDefinitions, Notebook[cells_List, styleOpts___]] :>
-			Replace[purgeHeldOpts[HoldComplete[styleOpts]],
-				HoldComplete[cleaned___] :> r[StyleDefinitions, Notebook[cells, cleaned]]],
-		{1}
+	Join @@ Map[
+		Replace[#, {
+			HoldComplete[(Rule | RuleDelayed)[WindowMargins | WindowSize | FrontEndVersion, _]] :> HoldComplete[],
+			HoldComplete[(r:(Rule | RuleDelayed))[StyleDefinitions, Notebook[cells_List, styleOpts___]]] :>
+				Replace[purgeHeldOpts[HoldComplete[styleOpts]],
+					HoldComplete[cleaned___] :> HoldComplete[r[StyleDefinitions, Notebook[cells, cleaned]]]],
+			other_ :> other
+		}]&,
+		splitHeld[held]
 	];
 
-purgeOpts[opts_List] :=
-	List @@ purgeHeldOpts[HoldComplete @@ opts];
+purgeOptsHeld[opts:{___HoldComplete}] :=
+	splitHeld[purgeHeldOpts[joinHeld[opts]]];
 
 
 purgeOptValues[HoldComplete[], _] := HoldComplete[];
@@ -155,11 +238,15 @@ purgeHeldArgs[HoldComplete[args__], cacheQ_] :=
 (* Fast short-circuit: skip subtrees (such as large graphics coordinate lists) containing neither target option. *)
 purgeBoxHeld[expr_HoldComplete, _] /; FreeQ[expr, ImageSizeCache | ExpressionUUID] := expr;
 
-(* Recurse into both sides of immediate Rules (e.g. TabViewBox tab labels, PaneSelectorBox/TogglerBox cases,
-   and box/Cell option values); never enter RuleDelayed, Function, HoldComplete, or Dynamic's held first argument. *)
+(* Recurse into both sides of immediate Rules and the display-label LHS of RuleDelayed (e.g. ActionMenuBox);
+   never enter RuleDelayed RHS, Function, HoldComplete, or Dynamic's held first argument. *)
 purgeBoxHeld[HoldComplete[Rule[lhs_, rhs_]], cacheQ_] :=
 	Replace[{purgeBoxHeld[HoldComplete[lhs], cacheQ], purgeBoxHeld[HoldComplete[rhs], cacheQ]},
 		{HoldComplete[l_], HoldComplete[r_]} :> HoldComplete[Rule[l, r]]];
+
+purgeBoxHeld[HoldComplete[RuleDelayed[lhs_, rhs_]], cacheQ_] :=
+	Replace[purgeBoxHeld[HoldComplete[lhs], cacheQ],
+		HoldComplete[l_] :> HoldComplete[RuleDelayed[l, rhs]]];
 
 purgeBoxHeld[HoldComplete[Dynamic[expr_, mid___, opts:((_Rule | _RuleDelayed)..)]], cacheQ_] :=
 	Replace[stripBoxOpts[HoldComplete[opts], cacheQ],
@@ -170,7 +257,7 @@ purgeBoxHeld[HoldComplete[a_Association], cacheQ_] /; AssociationQ[Unevaluated[a
 	Replace[purgeBoxHeld[HoldComplete @@ {Normal[a]}, cacheQ],
 		HoldComplete[rules_List] :> HoldComplete @@ {Association[rules]}];
 
-(* Non-atomic Association expressions (e.g. inside held Rule values or HoldAll boxes parsed by inertNotebook). *)
+(* Non-atomic Association expressions (as parsed in HoldComplete by heldNotebook). *)
 purgeBoxHeld[HoldComplete[a:Association[elems___]], cacheQ_] /; !AssociationQ[Unevaluated[a]] :=
 	Replace[purgeHeldArgs[HoldComplete[elems], cacheQ],
 		HoldComplete[e___] :> HoldComplete[Association[e]]];
@@ -234,13 +321,6 @@ purgeBoxHeld[expr_HoldComplete, _] := expr;
 
 purgeBoxes[cells_List] :=
 	Replace[purgeBoxHeld[HoldComplete[#], True], HoldComplete[c_] :> c]& /@ cells;
-
-
-cellGroupStates[list_List] := cellGroupStates /@ list;
-cellGroupStates[Cell[CellGroupData[list_List, state_]]] := Sequence[state, Sequence @@ cellGroupStates /@ list]
-cellGroupStates[other_] := Sequence[]
-
-(*CellGroupStates[Notebook[cells_List, ___]] := cellGroupStates[cells]*)
 
 
 End[];
