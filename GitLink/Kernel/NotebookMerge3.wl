@@ -15,12 +15,12 @@ NotebookMerge3[
 	HoldComplete[Notebook[rCells_List, rOpts___]]
 ] :=
 Catch[Module[{
-		aOptList, lOptList, rOptList,
-		ancestorOpts, leftOpts, rightOpts,
+		aOptList, lOptList, rOptList, lDedup,
+		ancestorOpts, leftOpts, rightOpts, leftEphemeralOpts,
 		ancestorCells, leftCells, rightCells,
 		ancestorGroups, leftGroups, rightGroups,
 		patchedCellIds, allCells, patchedCells,
-		patchedOptIds, allOpts, patchedOpts,
+		patchedOpts,
 		patchedGroupIds, allGroups, patchedGroups},
 
 	aOptList = flattenOptsHeld[HoldComplete[aOpts]];
@@ -30,9 +30,11 @@ Catch[Module[{
 		Throw[$Failed, "NotebookMerge3Conflict"]
 	];
 
-	ancestorOpts = sortOptsHeld @ purgeOptsHeld @ deduplicateOptsHeld[aOptList];
-	leftOpts = sortOptsHeld @ deduplicateOptsHeld[lOptList];
-	rightOpts = sortOptsHeld @ purgeOptsHeld @ deduplicateOptsHeld[rOptList];
+	lDedup = deduplicateOptsHeld[lOptList];
+	ancestorOpts = purgeOptsHeld @ deduplicateOptsHeld[aOptList];
+	leftOpts = purgeOptsHeld @ lDedup;
+	leftEphemeralOpts = Select[lDedup, purgeHeldOpts[#] === HoldComplete[]&];
+	rightOpts = purgeOptsHeld @ deduplicateOptsHeld[rOptList];
 
 	ancestorCells = purgeBoxHeld[#, True]& /@ flattenCellGroupsHeld[HoldComplete[aCells]];
 	leftCells = purgeBoxHeld[#, True]& /@ flattenCellGroupsHeld[HoldComplete[lCells]];
@@ -43,15 +45,16 @@ Catch[Module[{
 	rightGroups = cellGroupStatesHeld[HoldComplete[rCells]];
 
 	{patchedCellIds, allCells} = patchHeldLists[ancestorCells, leftCells, rightCells];
-	{patchedOptIds, allOpts} = patchHeldLists[ancestorOpts, leftOpts, rightOpts];
+	(* Compare the options by name and without the ephemeral ones, and add our ephemeral options back *)
+	patchedOpts = mergeOptsHeld[ancestorOpts, leftOpts, rightOpts];
 	{patchedGroupIds, allGroups} = patchHeldLists[ancestorGroups, leftGroups, rightGroups];
 
-	If[!MatchQ[patchedCellIds, {___Integer}] || !MatchQ[patchedOptIds, {___Integer}],
+	If[!MatchQ[patchedCellIds, {___Integer}] || !ListQ[patchedOpts],
 		Throw[$Failed, "NotebookMerge3Conflict"]
 	];
 
 	patchedCells = allCells[[patchedCellIds]];
-	patchedOpts = allOpts[[patchedOptIds]];
+	patchedOpts = Join[patchedOpts, leftEphemeralOpts];
 
 	If[!MatchQ[patchedCells, {HoldComplete[_Cell] ...}] ||
 			!AllTrue[patchedOpts, validHeldOptQ] ||
@@ -137,6 +140,19 @@ patchHeldLists[ancestor_List, left_List, right_List] :=
 	];
 
 
+(* 3-way merge of options by name, where each name is in each list at most once. Gives $Failed if both sides changed the
+   same option in different ways. *)
+mergeOptsHeld[ancestor_List, left_List, right_List] :=
+	Module[{a, l, r, merged},
+		{a, l, r} = AssociationThread[optionNameHeld /@ #, #]& /@ {ancestor, left, right};
+		merged = Map[
+			With[{x = Lookup[a, Key[#], None], y = Lookup[l, Key[#], None], z = Lookup[r, Key[#], None]},
+				Which[y === z || z === x, y, y === x, z, True, $Failed]]&,
+			Union[Keys[a], Keys[l], Keys[r]]];
+		If[MemberQ[merged, $Failed], $Failed, DeleteCases[merged, None]]
+	];
+
+
 $hasUpEvaluationsSafeQ = MemberQ[Attributes[System`Private`HasUpEvaluationsQ], HoldAllComplete];
 
 heldSymbolName[HoldComplete[s_Symbol]] /; $hasUpEvaluationsSafeQ && !TrueQ[System`Private`HasUpEvaluationsQ[s]] :=
@@ -180,15 +196,12 @@ combineOptionGroupHeld[_, rules_List] := First[rules];
 deduplicateOptsHeld[opts:{___HoldComplete}] :=
 	KeyValueMap[combineOptionGroupHeld, GroupBy[opts, optionNameHeld]];
 
-sortOptsHeld[opts:{___HoldComplete}] :=
-	SortBy[opts, {optionNameHeld}];
-
 (* Purge ephemeral notebook/stylesheet options only at notebook option positions, keeping everything in HoldComplete. *)
 purgeHeldOpts[HoldComplete[]] := HoldComplete[];
 purgeHeldOpts[held_HoldComplete] :=
 	Join @@ Map[
 		Replace[#, {
-			HoldComplete[(Rule | RuleDelayed)[WindowMargins | WindowSize | FrontEndVersion, _]] :> HoldComplete[],
+			HoldComplete[(Rule | RuleDelayed)[WindowMargins | WindowSize | FrontEndVersion | ExpressionUUID, _]] :> HoldComplete[],
 			HoldComplete[(r:(Rule | RuleDelayed))[StyleDefinitions, Notebook[cells_List, styleOpts___]]] :>
 				Replace[purgeHeldOpts[HoldComplete[styleOpts]],
 					HoldComplete[cleaned___] :> HoldComplete[r[StyleDefinitions, Notebook[cells, cleaned]]]],

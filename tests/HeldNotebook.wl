@@ -545,6 +545,89 @@ VerificationTest[
 ]
 
 
+(* ::Text:: *)
+(*Notebook options are merged by name, and ephemeral options don't take part, so that options which both sides added, or which one side added next to a changed one, don't conflict. Different changes of the same option still do.*)
+
+
+VerificationTest[
+	Module[{repo = GitInit[heldNbTestPath["options"]], merge, mergeHeld, res, advCap, advHit},
+		ClearAll["Global`heldNbOptHit"];
+		merge[opts__] := Module[{captured = None, base, ours, theirs},
+			{base, ours, theirs} = MapThread[
+				"Notebook[{Cell[\"" <> #1 <> "\"], Cell[\"m\"], Cell[\"" <> #2 <> "\"]}" <> #3 <> "]"&,
+				{{"a", "ours", "a"}, {"b", "b", "theirs"}, {opts}}];
+			Block[{UsingFrontEnd = Identity,
+					MathLink`CallFrontEnd = Function[req,
+						Replace[HoldComplete[req], HoldComplete[FrontEnd`NotebookToString[Notebook[_, o___], _]] :> (
+							captured = {o};
+							"MERGED")]]},
+				Quiet[
+					GitLink`Private`conflictHandler[
+						<|"Repo" -> repo, "OurFileName" -> "a.nb", "TheirFileName" -> "a.nb", "AncestorFileName" -> "a.nb",
+							"AncestorBlob" -> GitWriteBlob[repo, base], "OurBlob" -> GitWriteBlob[repo, ours],
+							"TheirBlob" -> GitWriteBlob[repo, theirs]|>,
+						"StandardNotebookMerge"],
+					GitLink`Private`handleConflicts::nbmergefail]];
+			captured];
+		mergeHeld[opts__] := Module[{captured = None, base, ours, theirs},
+			{base, ours, theirs} = MapThread[
+				"Notebook[{Cell[\"" <> #1 <> "\"], Cell[\"m\"], Cell[\"" <> #2 <> "\"]}" <> #3 <> "]"&,
+				{{"a", "ours", "a"}, {"b", "b", "theirs"}, {opts}}];
+			Block[{UsingFrontEnd = Identity,
+					MathLink`CallFrontEnd = Function[req,
+						Replace[HoldComplete[req], HoldComplete[FrontEnd`NotebookToString[Notebook[_, o___], _]] :> (
+							captured = HoldComplete[o];
+							"MERGED")]]},
+				Quiet[
+					GitLink`Private`conflictHandler[
+						<|"Repo" -> repo, "OurFileName" -> "a.nb", "TheirFileName" -> "a.nb", "AncestorFileName" -> "a.nb",
+							"AncestorBlob" -> GitWriteBlob[repo, base], "OurBlob" -> GitWriteBlob[repo, ours],
+							"TheirBlob" -> GitWriteBlob[repo, theirs]|>,
+						"StandardNotebookMerge"],
+					GitLink`Private`handleConflicts::nbmergefail]];
+			captured];
+		advCap = mergeHeld[
+			", (Global`heldNbOptHit = 1) -> 2, WindowSize -> (Global`heldNbOptHit = 3), TaggingRules -> <|\"u\" -> (ExpressionUUID -> \"keep\")|>",
+			", (Global`heldNbOptHit = 1) -> 2, WindowSize -> (Global`heldNbOptHit = 4), TaggingRules -> <|\"u\" -> (ExpressionUUID -> \"keep\")|>, ExpressionUUID -> \"u1\"",
+			", (Global`heldNbOptHit = 1) -> 2, (Global`heldNbOptHit = 5) -> 6, WindowSize -> (Global`heldNbOptHit = 7), TaggingRules -> <|\"u\" -> (ExpressionUUID -> \"keep\")|>, ExpressionUUID -> \"u2\""];
+		advHit = ValueQ[Global`heldNbOptHit];
+		ClearAll["Global`heldNbOptHit"];
+		res = {
+			(* both sides saved an older notebook in a newer Front End *)
+			merge["", ", WindowSize->{1, 1}, StyleDefinitions->\"D.nb\", ExpressionUUID->\"1\"", ", WindowSize->{2, 2}, StyleDefinitions->\"D.nb\", ExpressionUUID->\"2\""],
+			merge[", ExpressionUUID->\"0\"", ", ExpressionUUID->\"1\"", ", ExpressionUUID->\"2\""],
+			(* embedded stylesheet ephemeral options on ours don't conflict with theirs editing StyleDefinitions *)
+			merge[
+				", StyleDefinitions->Notebook[{Cell[StyleData[\"Text\"]]}, WindowSize->{1, 1}, ExpressionUUID->\"s0\", Background->White]",
+				", StyleDefinitions->Notebook[{Cell[StyleData[\"Text\"]]}, WindowSize->{2, 2}, ExpressionUUID->\"s1\", Background->White]",
+				", StyleDefinitions->Notebook[{Cell[StyleData[\"Text\"], FontSize->14]}, WindowSize->{3, 3}, ExpressionUUID->\"s2\", Background->White]"],
+			(* additions, changes and removals of different options *)
+			merge[", Magnification->1", ", Magnification->2, WindowSize->{1, 1}", ", Magnification->1, Saveable->False"],
+			merge["", ", Deployed->True", ", Editable->False"],
+			merge[", Deployed->True, Editable->False", ", Editable->False", ", Deployed->True, Editable->False, Magnification->2"],
+			(* the same option *)
+			merge[", Magnification->1", ", Magnification->2", ", \"Magnification\"->3"],
+			merge[", Magnification->1", "", ", Magnification->3"],
+			merge["", ", Magnification->2", ", Magnification->3"],
+			(* non-symbol option names and code inside ephemeral values stay unevaluated and ExpressionUUID in TaggingRules stays intact *)
+			MatchQ[advCap, _HoldComplete] && !FreeQ[advCap, ExpressionUUID -> "keep"] && !FreeQ[advCap, ExpressionUUID -> "u1"] &&
+				!FreeQ[advCap, HoldPattern[(Global`heldNbOptHit = 5) -> 6]],
+			advHit};
+		GitClose[repo];
+		res
+	],
+	{{StyleDefinitions -> "D.nb", WindowSize -> {1, 1}, ExpressionUUID -> "1"},
+		{ExpressionUUID -> "1"},
+		{StyleDefinitions -> Notebook[{Cell[StyleData["Text"], FontSize -> 14]}, Background -> White]},
+		{Magnification -> 2, Saveable -> False, WindowSize -> {1, 1}},
+		{Deployed -> True, Editable -> False},
+		{Editable -> False, Magnification -> 2},
+		None, None, None,
+		True, False},
+	TestID -> "held-notebook-merge-merges-options-by-name"
+]
+
+
 Scan[GitClose, Cases[GitRepos[], (path_String -> repo_GitRepo) /; StringStartsQ[path, $HeldNbTestDirectory] :> repo]];
 DeleteDirectory[$HeldNbTestDirectory, DeleteContents -> True];
 
