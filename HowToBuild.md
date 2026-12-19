@@ -115,6 +115,37 @@ Edit the pages in the kernel, with `Get` and `Export[file, notebook, "NB"]`, or 
 style sheets. Wolfram 15 doesn't have `FunctionPageStyles.nb` and `GuidePageStyles.nb`, so a page that its front
 end saves can lose its cell groups.
 
+#### Testing pull requests from forks
+
+`master` requires the tests and the documentation build to pass, but they need the Wolfram Engine activation keys, which
+GitHub doesn't give to pull requests from forks. There, CI builds GitLink and packs the paclet, but doesn't start these
+jobs. GitHub shows their checks as "Expected", and the pull request can't be merged until a maintainer has CI run them.
+(For somebody's first pull request here, GitHub starts nothing at all until a maintainer clicks "Approve workflows to
+run" in it. That run doesn't get the keys either, so the steps are the same.)
+
+1. If the pull request's branch is behind `master`, update it first. `master` requires that, and the update makes a new
+   commit, which needs a run of its own. (CI also doesn't start for commits whose ci.yml is from before `pr/` branches.)
+2. Review the changes, including those to the tests, the scripts and `.github`. The run gives the keys to the pull
+   request's code, which could leak them, and a changed workflow could make a check pass without running the tests.
+3. Fetch the latest commit of the pull request (#123 here), and compare its hash to that of the commit you reviewed:
+
+   ```sh
+   git fetch origin pull/123/head
+   git rev-parse FETCH_HEAD
+   ```
+
+4. Push it to a branch of this repository whose name starts with `pr/`:
+
+   ```sh
+   git push --force origin FETCH_HEAD:refs/heads/pr/123
+   ```
+
+CI then runs with the keys, and since it's the same commit, its results appear in the pull request. Runs started with
+"Run workflow" don't count, as GitHub ignores them for required checks. The builds and the packing run both there and in
+the pull request itself, and have to pass in both. If a job fails for a reason that isn't the pull request's, re-run it
+in the run where it failed, since a new run wouldn't make up for the failed one. A new commit in the pull request needs
+all of the steps again. Delete the `pr/` branch afterwards.
+
 #### Packing
 
 `scripts/pack-paclet.sh <version>` packs `GitLink` with the libraries in `GitLink/LibraryResources` into
