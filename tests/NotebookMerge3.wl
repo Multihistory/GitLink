@@ -446,19 +446,18 @@ VerificationTest[
 
 
 VerificationTest[
-	Module[{cell, calls = 0, counted = False, res},
+	Module[{cell, calls = 0, res},
 		cell = With[{pts = Developer`FromPackedArray[RandomReal[1, {500000, 2}]]},
 			Cell[BoxData[GraphicsBox[{LineBox[pts]}, ImageSizeCache -> {100., {50., 50.}}]], "Output"]
 		];
 		res = GitLink`Private`StandardNotebookBlock[
 			Internal`InheritedBlock[{NotebookMerge3`Private`purgeBoxHeld},
 				PrependTo[DownValues[NotebookMerge3`Private`purgeBoxHeld],
-					HoldPattern[NotebookMerge3`Private`purgeBoxHeld[args___]] /; !TrueQ[counted] :>
-						Block[{counted = True}, calls++; NotebookMerge3`Private`purgeBoxHeld[args]]];
+					HoldPattern[NotebookMerge3`Private`purgeBoxHeld[___]] /; (calls++; False) :> Null];
 				NotebookMerge3`Private`purgeBoxes[{cell}]
 			]
 		];
-		{ByteCount[cell] > 10^6, FreeQ[res, ImageSizeCache], calls < 50}
+		{ByteCount[cell] > 10^6, FreeQ[res, ImageSizeCache], 1 < calls < 50}
 	],
 	{True, True, True},
 	TestID -> "notebook-merge3-purge-boxes-fast-on-large-graphics"
