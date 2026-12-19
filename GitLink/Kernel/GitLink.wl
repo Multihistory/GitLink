@@ -1763,7 +1763,7 @@ $linearSyntaxFastSafe = RegularExpression[
 	"\"(?:[^\"\\\\]++|\\\\.)*+\"|\\(\\*(?:[^*(]++|\\((?!\\*|\\\\)|\\*(?!\\)|\\\\))*+\\*\\))*+\\z"];
 $linearSyntaxScanToken = RegularExpression[
 	"\\\\\\\\!|\\\\\\\\|\\\\\"|\\\\!|" <>
-	"\\?+(?:[ \\t]|" <> $lineContinuationRegex <> ")*(?:\"|\\((?:" <> $lineContinuationRegex <> ")*\\*(?!(?>[^\\r\\n]{0,200}?\\*\\))[ \\t]*+(?:[^ \\t\"]|$))|\\*(?:" <> $lineContinuationRegex <> ")*\\))|" <>
+	"(?<!\\?)\\?++(?:[ \\t]++|" <> $lineContinuationRegex <> ")*+(?:\"|\\((?:" <> $lineContinuationRegex <> ")*\\*(?!(?>[^\\r\\n]{0,200}?\\*\\))[ \\t]*+(?:[^ \\t\"]|$))|\\*(?:" <> $lineContinuationRegex <> ")*\\))|" <>
 	"\\((?:" <> $lineContinuationRegex <> ")*\\*|\\*(?:" <> $lineContinuationRegex <> ")*\\)|\""];
 
 (* Returns True if text has \! outside strings and comments, or constructs that can desync quote/comment scanning. *)
@@ -1789,7 +1789,7 @@ linearSyntaxOutsideStringsQ[text_String] :=
 							Throw[True, linearSyntaxOutsideStringsQ]
 					]
 				],
-				StringCases[text, $linearSyntaxScanToken]
+				Quiet[Check[StringCases[text, $linearSyntaxScanToken], Throw[True, linearSyntaxOutsideStringsQ]]]
 			];
 			inString || commentDepth > 0
 		], linearSyntaxOutsideStringsQ]

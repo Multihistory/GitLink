@@ -55,6 +55,7 @@ VerificationTest[
 			"\\\" \\!x \"",
 			"(* c *)?\"\n<< \\!x\n(* c *)?\"\n",
 			"?abc?\"\n<< \\!x\n?abc?\"\n",
+			"a ?" <> StringRepeat["\\\n    ", 12] <> "x;\n<< \\!x\n",
 			"f[x_?\"a\"] := \"\\!\\(x\\)\""};
 		results = refused /@ cases;
 		GitClose[repo];
@@ -63,7 +64,7 @@ VerificationTest[
 			Select[Names["Global`*"], StringContainsQ[#, fdd0]&],
 			Select[Names["System`*"], StringContainsQ[#, fdd0]&]}
 	],
-	{ConstantArray["linearsyntax", 24], {}, {}, {}},
+	{ConstantArray["linearsyntax", 25], {}, {}, {}},
 	TestID -> "held-expressions-refuses-linear-syntax-outside-strings"
 ]
 
@@ -82,8 +83,8 @@ VerificationTest[
 			"?;\"\n<< \\!x\n?;\"\n",
 			"?1\"\n<< \\!x\n?1\"\n"};
 		rEval = Quiet[GitReadBlob[GitWriteBlob[repo, #], "HeldExpressions"]]& /@ {
-			"?;\"\n\\!\\(\\*Global`heldExoticInfoHit = 1\\)\n?;\"\n",
-			"?1\"\n\\!\\(\\*Global`heldExoticInfoHit = 2\\)\n?1\"\n"};
+			"?;\"\n\\!\\(\\*RowBox[{Global`heldExoticInfoHit = 1; \"x\"}]\\)\n?;\"\n",
+			"?1\"\n\\!\\(\\*RowBox[{Global`heldExoticInfoHit = 2; \"x\"}]\\)\n?1\"\n"};
 		GitClose[repo];
 		{rLine, rEval, ValueQ[Global`heldExoticInfoHit]}
 	],
@@ -135,19 +136,24 @@ VerificationTest[
 
 
 VerificationTest[
-	Module[{repo = GitInit[heldTestPath["linear-time-scan"]], body, sFast, sFallback, fastMatched, fallbackBypassed, t1, r1, t2, r2},
+	Module[{repo = GitInit[heldTestPath["linear-time-scan"]], body, sFast, sFallback, sQuestions,
+			fastMatched, fallbackBypassed, questionsBypassed, t1, r1, t2, r2, t3, r3},
 		body = "{" <> StringRiffle[ConstantArray["\"?(*\"", 40000], ","] <> ", \"\\!\\(x\\)\"}";
 		sFast = body;
 		(* Prepending a nested comment bypasses $linearSyntaxFastSafe and exercises $linearSyntaxScanToken directly. *)
 		sFallback = "(* (* *) *) " <> body;
+		sQuestions = "(* (* *) *) \"" <> StringRepeat["?", 40000] <> "\\!\\(x\\)\"";
 		fastMatched = TrueQ[StringMatchQ[sFast, GitLink`Private`$linearSyntaxFastSafe]];
 		fallbackBypassed = !TrueQ[StringMatchQ[sFallback, GitLink`Private`$linearSyntaxFastSafe]];
+		questionsBypassed = !TrueQ[StringMatchQ[sQuestions, GitLink`Private`$linearSyntaxFastSafe]];
 		{t1, r1} = AbsoluteTiming[GitReadBlob[GitWriteBlob[repo, sFast], "HeldExpressions"]];
 		{t2, r2} = AbsoluteTiming[GitReadBlob[GitWriteBlob[repo, sFallback], "HeldExpressions"]];
+		{t3, r3} = AbsoluteTiming[GitReadBlob[GitWriteBlob[repo, sQuestions], "HeldExpressions"]];
 		GitClose[repo];
-		{fastMatched, fallbackBypassed, MatchQ[r1, {HoldComplete[_List]}], MatchQ[r2, {HoldComplete[_List]}], t1 < 3, t2 < 3}
+		{fastMatched, fallbackBypassed, questionsBypassed, MatchQ[r1, {HoldComplete[_List]}],
+			MatchQ[r2, {HoldComplete[_List]}], MatchQ[r3, {HoldComplete[_String]}], t1 < 3, t2 < 3, t3 < 3}
 	],
-	{True, True, True, True, True, True},
+	{True, True, True, True, True, True, True, True, True},
 	TestID -> "held-expressions-linear-time-on-many-question-comments"
 ]
 
